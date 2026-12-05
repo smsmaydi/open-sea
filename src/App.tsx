@@ -1,12 +1,15 @@
-import { Canvas } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { SeaAudio } from './audio/sounds'
 import { initialCopy, islands, readHour, storeHour, useLocale, type Hour, type Locale } from './data/content'
 import { Input } from './experience/Input'
 import { FOG, readQuality } from './experience/settings'
-import { Hud, type HudHandle } from './ui/Hud'
+import { Hud, type HudHandle, type Stage } from './ui/Hud'
 import { SeaWorld, type SeaHandle } from './world/SeaWorld'
+
+/** The start button unlocks after this long even if one model never answers. */
+const LOAD_TIMEOUT = 12000
 
 /**
  * The page. React owns the HUD and the locale, hour, and sound switches.
@@ -25,7 +28,31 @@ export function App() {
   const [musicVolume, setMusicVolume] = useState(100)
   const [sfxVolume, setSfxVolume] = useState(100)
   const [focusedId, setFocusedId] = useState<string | null>(null)
+  const [stage, setStage] = useState<Stage>('loading')
+  const [progress, setProgress] = useState(0)
   const focused = islands.find((island) => island.id === focusedId) ?? null
+
+  useEffect(() => {
+    const manager = THREE.DefaultLoadingManager
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      setProgress(1)
+      setStage((current) => (current === 'loading' ? 'intro' : current))
+    }
+    manager.onProgress = (_url, loaded, total) => {
+      const next = total > 0 ? loaded / total : 0
+      setProgress((previous) => (Math.abs(next - previous) > 0.02 || next === 1 ? next : previous))
+    }
+    manager.onLoad = finish
+    const timer = window.setTimeout(finish, LOAD_TIMEOUT)
+    return () => {
+      window.clearTimeout(timer)
+      manager.onProgress = () => {}
+      manager.onLoad = () => {}
+    }
+  }, [])
 
   useEffect(() => {
     const arm = (event: Event) => {
@@ -52,28 +79,28 @@ export function App() {
     setCopy(next)
   }
 
-  /**
-   * Toggles the warm evening light and remembers the choice.
-   * The stored value is 'day' or 'dusk'.
-   */
+  /** Toggles the warm evening light and remembers the choice. */
   const toggleHour = () => {
     const next: Hour = hour === 'day' ? 'dusk' : 'day'
     storeHour(next)
     setHour(next)
   }
 
-  /** Pauses the shanty playlist, or starts the next song in the shuffled loop. */
   const toggleMusic = () => {
     const next = !musicOn
     audio.setMusicOn(next)
     setMusicOn(next)
   }
 
-  /** Mutes or unmutes the waves and the cannon sounds. */
   const toggleSfx = () => {
     const next = !sfxOn
     audio.setSfxMuted(!next)
     setSfxOn(next)
+  }
+
+  const start = () => {
+    audio.start()
+    setStage('playing')
   }
 
   return (
@@ -84,8 +111,8 @@ export function App() {
         dpr={quality.dpr}
         camera={{ fov: 50, near: 0.1, far: 900, position: [0, 8, 18] }}
         gl={{
-          antialias: true,
-          powerPreference: quality.phone ? 'default' : 'high-performance',
+          antialias: quality.antialias,
+          powerPreference: 'high-performance',
           toneMapping: THREE.ACESFilmicToneMapping,
           toneMappingExposure: 1.08,
         }}
@@ -94,18 +121,21 @@ export function App() {
           gl.setClearColor(FOG.color)
         }}
       >
+        <AdaptiveResolution range={quality.dpr} />
         <SeaWorld
           ref={sea}
           copy={copy}
           hour={hour}
           focusedId={focusedId}
+          playing={stage === 'playing'}
           audio={audio}
           input={input}
           onFocused={setFocusedId}
           onFlash={(text) => hud.current?.flash(text)}
           onNear={(island) => hud.current?.setNear(island)}
           onRadar={(shipX, shipZ, yaw, marks, activeId) => hud.current?.updateRadar(shipX, shipZ, yaw, marks, activeId)}
-          onAim={(x, y, visible) => hud.current?.setAim(x, y, visible)}
+          onAim={(x, y, state) => hud.current?.setAim(x, y, state)}
+          onReload={(port, starboard) => hud.current?.setReload(port, starboard)}
         />
       </Canvas>
       <Hud
@@ -118,6 +148,14 @@ export function App() {
         musicVolume={musicVolume}
         sfxVolume={sfxVolume}
         input={input}
+        touch={quality.touch}
+        stage={stage}
+        progress={progress}
+        onStart={start}
+        onTravel={(id) => {
+          if (stage !== 'playing') start()
+          sea.current?.travel(id)
+        }}
         onLocale={chooseLocale}
         onHour={toggleHour}
         onToggleMusic={toggleMusic}
@@ -132,8 +170,52 @@ export function App() {
         }}
         onEnter={() => sea.current?.enter()}
         onExit={() => sea.current?.leave()}
-        onFire={() => sea.current?.fire()}
+        onQuickFire={() => sea.current?.quickFire()}
+        onStickFire={(x, y) => sea.current?.stickFire(x, y)}
       />
     </>
   )
+}
+
+/**
+ * Lowers the pixel ratio when frames run long and raises it again when there is headroom.
+ * A level that once dropped frames becomes the ceiling, so the canvas does not keep bouncing between two sizes.
+ * @param range - Lowest and highest pixel ratio this device may use.
+ */
+function AdaptiveResolution({ range }: { range: [number, number] }) {
+  const setDpr = useThree((state) => state.setDpr)
+  const initial = Math.min(Math.max(range[0], window.devicePixelRatio || 1), range[1])
+  const meter = useRef({ time: 0, frames: 0, dpr: initial, ceiling: initial, good: 0 })
+
+  useFrame((_, dt) => {
+    const m = meter.current
+    if (dt > 0.25 || document.hidden) {
+      m.time = 0
+      m.frames = 0
+      return
+    }
+    m.time += dt
+    m.frames += 1
+    if (m.time < 1.25) return
+    const fps = m.frames / m.time
+    m.time = 0
+    m.frames = 0
+    let next = m.dpr
+    if (fps < 45) {
+      m.ceiling = Math.max(range[0], m.dpr - 0.05)
+      next = Math.max(range[0], m.dpr - 0.2)
+      m.good = 0
+    } else if (fps > 57 && m.dpr < m.ceiling) {
+      m.good += 1
+      if (m.good >= 3) {
+        next = Math.min(m.ceiling, m.dpr + 0.1)
+        m.good = 0
+      }
+    }
+    if (Math.abs(next - m.dpr) > 0.01) {
+      m.dpr = next
+      setDpr(next)
+    }
+  })
+  return null
 }

@@ -186,10 +186,6 @@ export class SeaAudio {
   }
 
   /**
-   * Pauses the shanty playlist, or starts it again from the same spot.
-   * @param on - True plays music.
-   */
-  /**
    * Sets the shanty loudness.
    * @param level - 0 silent, 1 full. The slider sends a percent divided by 100.
    */
@@ -219,6 +215,10 @@ export class SeaAudio {
     this.seagull.volume(MIX.seagull * gain)
   }
 
+  /**
+   * Pauses the shanty playlist, or starts it again from the same spot.
+   * @param on - True plays music.
+   */
   setMusicOn(on: boolean) {
     this.musicOn = on
     if (!on) {
@@ -262,6 +262,20 @@ export class SeaAudio {
   playCannon() {
     this.plays.cannon += 1
     this.cannon.play()
+  }
+
+  /**
+   * A ripple broadside: the full shot, then a quieter, lower echo of the guns further aft.
+   * One file played twice at two pitches reads as several guns.
+   */
+  playVolley() {
+    this.playCannon()
+    window.setTimeout(() => {
+      if (this.sfxMuted) return
+      const id = this.cannon.play()
+      this.cannon.rate(0.86 + Math.random() * 0.08, id)
+      this.cannon.volume(MIX.cannon * this.sfxLevel * 0.55, id)
+    }, 140)
   }
 
   /** A cannonball landing in open water. Picks one of the two splashes. */

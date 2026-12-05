@@ -15,6 +15,16 @@ const AIM_MIN = 7
 const AIM_MAX = 26
 /** Matches the Rapier gravity in the sailing scene. */
 const GRAVITY = 11
+/** Seconds one battery needs before it can fire again. Port and starboard reload on their own. */
+export const RELOAD = 1.15
+/** Seconds one side needs after a single aimed shot. */
+export const SHOT_RELOAD = 0.6
+/** Seconds between two guns of one ripple broadside. */
+const RIPPLE = 0.055
+/** Straight-out range used by the full broadside and the quick shot when nothing is in sight. */
+const BEAM_RANGE = 16
+
+export { AIM_MIN, AIM_MAX }
 
 /** A target pulled onto one battery. `side` is 1 starboard, -1 port, or null when the bow cannot fire. */
 export type TrainedAim = {
@@ -56,8 +66,9 @@ export function clampAim(shipX: number, shipZ: number, yaw: number, targetX: num
  * @param aimX - World X the ball should fall toward.
  * @param aimZ - World Z the ball should fall toward.
  * @param dir - Reused horizontal direction. The returned velocity is a new vector.
+ * @param aimY - Height the ball should arrive at. 0 is the sea, about 1 is island ground.
  */
-export function launchVelocity(from: THREE.Vector3, aimX: number, aimZ: number, dir: THREE.Vector3) {
+export function launchVelocity(from: THREE.Vector3, aimX: number, aimZ: number, dir: THREE.Vector3, aimY = 0) {
   const dx = aimX - from.x
   const dz = aimZ - from.z
   const flat = Math.hypot(dx, dz)
@@ -68,8 +79,29 @@ export function launchVelocity(from: THREE.Vector3, aimX: number, aimZ: number, 
   const flight = 0.58 + span * 0.72
   const y0 = Math.max(from.y, 0.15)
   const speed = range / flight
-  const vy = 0.5 * GRAVITY * flight - y0 / flight
+  const vy = 0.5 * GRAVITY * flight + (aimY - y0) / flight
   return new THREE.Vector3(dir.x * speed, vy, dir.z * speed)
+}
+
+/**
+ * Samples the flight of a ball for the aim preview. Uses the same launch rule as a real shot.
+ * @param from - Start point, usually the middle of the firing side.
+ * @param aimX - World X the ball falls toward.
+ * @param aimZ - World Z the ball falls toward.
+ * @param out - x, y, z triples are written here. Its length decides how many points are sampled.
+ * @param dir - Scratch vector.
+ */
+export function sampleArc(from: THREE.Vector3, aimX: number, aimZ: number, out: Float32Array, dir: THREE.Vector3, aimY = 0) {
+  const velocity = launchVelocity(from, aimX, aimZ, dir, aimY)
+  const count = out.length / 3
+  const flatSpeed = Math.hypot(velocity.x, velocity.z) || 1
+  const flight = Math.hypot(aimX - from.x, aimZ - from.z) / flatSpeed
+  for (let i = 0; i < count; i += 1) {
+    const t = (i / (count - 1)) * flight
+    out[i * 3] = from.x + velocity.x * t
+    out[i * 3 + 1] = from.y + velocity.y * t - 0.5 * GRAVITY * t * t
+    out[i * 3 + 2] = from.z + velocity.z * t
+  }
 }
 
 /**
@@ -104,8 +136,19 @@ function nearestTrain(delta: number): { side: 1 | -1 | null; angle: number } {
 export type Collider = {
   x: number
   z: number
+  /** Round hit size. Used when `shore` is missing. */
   radius: number
+  /**
+   * Real waterline of an island in one direction, atan2(dx, dz) from its center.
+   * The hull then stops at the coast itself instead of at a wide circle.
+   */
+  shore?: (angle: number) => number
 }
+
+/** Half the beam plus a little water, kept when the ship lies alongside a shore. */
+const HULL_SIDE = 1.5
+/** Extra room the bow or stern needs over the side, since the hull is longer than it is wide. */
+const HULL_END = 1.9
 
 type WakeItem = {
   mesh: THREE.Mesh
@@ -118,6 +161,15 @@ type ShotSpawn = {
 }
 
 export type { ShotSpawn }
+
+/** One gun of a ripple broadside, waiting for its turn. The target is in world space. */
+type QueuedGun = {
+  muzzle: THREE.Object3D
+  delay: number
+  x: number
+  y: number
+  z: number
+}
 
 type Puff = {
   mesh: THREE.Mesh
@@ -157,8 +209,16 @@ export class Ship {
   private readonly muzzles: THREE.Object3D[] = []
   private readonly flashes: Puff[] = []
   private readonly splashes: Splash[] = []
-  private fireCooldown = 0
+  /** Seconds left before each battery is loaded. Key 1 is starboard, -1 is port. */
+  private readonly reload: Record<1 | -1, number> = { 1: 0, [-1]: 0 } as Record<1 | -1, number>
+  /** Length of the reload each side is in, so the HUD ring fills at the right speed. */
+  private readonly reloadSpan: Record<1 | -1, number> = { 1: RELOAD, [-1]: RELOAD } as Record<1 | -1, number>
+  private readonly gunScratch = new THREE.Vector3()
+  private readonly queue: QueuedGun[] = []
+  private readonly ready: ShotSpawn[] = []
   private recoil = 0
+  /** Heel from the last broadside. Positive leans to port. */
+  private heel = 0
 
   constructor() {
     this.group.add(this.body)
@@ -259,7 +319,7 @@ export class Ship {
     this.body.position.set(x, y + 0.12 + Math.sin(this.recoil * Math.PI) * 0.05, z)
     this.body.rotation.y = this.yaw
     this.body.rotation.x = THREE.MathUtils.clamp((bow - stern) * 0.28, -0.18, 0.18)
-    this.body.rotation.z = THREE.MathUtils.clamp((right - left) * 0.35, -0.22, 0.22)
+    this.body.rotation.z = THREE.MathUtils.clamp((right - left) * 0.35, -0.22, 0.22) + this.heel
   }
 
   private collide(colliders: Collider[]) {
@@ -267,10 +327,16 @@ export class Ship {
       const dx = this.position.x - collider.x
       const dz = this.position.z - collider.z
       const dist = Math.hypot(dx, dz)
-      const min = collider.radius
-      if (dist >= min || dist < 0.0001) continue
+      if (dist < 0.0001) continue
       const nx = dx / dist
       const nz = dz / dist
+      let min = collider.radius
+      if (collider.shore) {
+        // How much of the hull length points at the island: 1 bow or stern on, 0 alongside.
+        const facing = Math.abs(Math.sin(this.yaw) * nx + Math.cos(this.yaw) * nz)
+        min = collider.shore(Math.atan2(dx, dz)) + HULL_SIDE + HULL_END * facing
+      }
+      if (dist >= min) continue
       this.position.x = collider.x + nx * min
       this.position.z = collider.z + nz * min
       const forwardDot = Math.sin(this.yaw) * nx + Math.cos(this.yaw) * nz
@@ -364,34 +430,121 @@ export class Ship {
   }
 
   /**
-   * Fires only the broadside that faces the pointer.
-   * The forward quarter does not fire. A point astern is pulled to the rear edge of the nearer side.
-   * @param targetX - World X the pointer is aimed at.
-   * @param targetZ - World Z the pointer is aimed at.
-   * @returns Spawns for that side, or null when the guns are cooling down or the aim is ahead.
+   * Moves the ship at once, for the logbook jump.
+   * @param x - World X.
+   * @param z - World Z.
+   * @param yaw - Heading. 0 faces +Z.
    */
-  aim(targetX: number, targetZ: number): ShotSpawn[] | null {
-    if (this.fireCooldown > 0) return null
-    const trained = clampAim(this.position.x, this.position.z, this.yaw, targetX, targetZ)
-    if (trained.side === null) return null
-    this.fireCooldown = 0.68
-    this.recoil = 1
-    this.body.updateWorldMatrix(true, true)
-    return this.muzzles
-      .filter((muzzle) => (muzzle.userData.side as number) === trained.side)
-      .map((muzzle) => this.spawnToward(muzzle, trained.x, trained.z))
+  placeAt(x: number, z: number, yaw: number) {
+    this.position.set(x, 0, z)
+    this.yaw = yaw
+    this.speed = 0
+    for (const item of this.wake) {
+      item.life = 0
+      item.mesh.visible = false
+    }
   }
 
   /**
-   * Fires every muzzle on both sides, straight off the beam.
-   * @returns Spawn points for Rapier cannonballs, or null while the guns are cooling down.
+   * 0 right after a battery fired, 1 when it is loaded again.
+   * @param side - 1 starboard, -1 port.
    */
-  fire(): ShotSpawn[] | null {
-    if (this.fireCooldown > 0) return null
-    this.fireCooldown = 0.68
-    this.recoil = 1
+  readiness(side: 1 | -1) {
+    return 1 - this.reload[side] / this.reloadSpan[side]
+  }
+
+  /** Middle of one gun deck in world space, where the aim preview arc starts. */
+  batteryPoint(side: 1 | -1, out: THREE.Vector3) {
+    this.body.updateWorldMatrix(true, false)
+    return out.set(side * 1.25, 0.55, -0.7).applyMatrix4(this.body.matrixWorld)
+  }
+
+  /**
+   * Fires one ball from the gun on the facing side that sits closest to the point.
+   * It lands on the point itself: no spread and no jitter.
+   * @param targetX - World X to aim at.
+   * @param targetZ - World Z to aim at.
+   * @param targetY - Height the balls should arrive at. 0 is the sea.
+   * @returns The side that fired, or null when the bow faces the point or that side is still loading.
+   */
+  aim(targetX: number, targetZ: number, targetY = 0): 1 | -1 | null {
+    const trained = clampAim(this.position.x, this.position.z, this.yaw, targetX, targetZ)
+    if (trained.side === null || this.reload[trained.side] > 0) return null
+    const moved = Math.hypot(trained.x - targetX, trained.z - targetZ) > 0.5
+    this.single(trained.side, trained.x, trained.z, moved ? 0 : targetY)
+    return trained.side
+  }
+
+  /**
+   * Fires every loaded battery straight off the beam.
+   * @returns How many sides fired. 0 while both are loading.
+   */
+  fire(): number {
+    let fired = 0
+    for (const side of [1, -1] as const) {
+      if (this.reload[side] > 0) continue
+      const yaw = this.yaw + side * (Math.PI / 2)
+      this.volley(side, this.position.x + Math.sin(yaw) * BEAM_RANGE, this.position.z + Math.cos(yaw) * BEAM_RANGE)
+      fired += 1
+    }
+    return fired
+  }
+
+  /** Spawns that left a muzzle since the last call. The caller hands them to Rapier. */
+  takeSpawns(): ShotSpawn[] {
+    if (!this.ready.length) return []
+    return this.ready.splice(0)
+  }
+
+  /**
+   * Queues every gun on one side. Each gun aims at the target shifted along the hull by its own place on the deck.
+   * @param side - Battery.
+   * @param x - World X of the centre of the fall.
+   * @param z - World Z of the centre of the fall.
+   */
+  private single(side: 1 | -1, x: number, z: number, y: number) {
+    this.reload[side] = SHOT_RELOAD
+    this.reloadSpan[side] = SHOT_RELOAD
+    this.recoil = 0.5
+    this.heel = side * 0.02
     this.body.updateWorldMatrix(true, true)
-    return this.muzzles.map((muzzle) => this.spawnFrom(muzzle))
+    let best: THREE.Object3D | null = null
+    let bestDistance = Infinity
+    for (const muzzle of this.muzzles) {
+      if ((muzzle.userData.side as number) !== side) continue
+      muzzle.getWorldPosition(this.gunScratch)
+      const distance = Math.hypot(this.gunScratch.x - x, this.gunScratch.z - z)
+      if (distance < bestDistance) {
+        best = muzzle
+        bestDistance = distance
+      }
+    }
+    if (best) this.queue.push({ muzzle: best, delay: 0, x, y, z })
+  }
+
+  private volley(side: 1 | -1, x: number, z: number, y = 0) {
+    this.reload[side] = RELOAD
+    this.reloadSpan[side] = RELOAD
+    this.recoil = 1
+    this.heel = side * 0.05
+    const fx = Math.sin(this.yaw)
+    const fz = Math.cos(this.yaw)
+    const reach = Math.hypot(x - this.position.x, z - this.position.z)
+    const spread = 0.55 + (reach / AIM_MAX) * 0.35
+    const guns = this.muzzles
+      .filter((muzzle) => (muzzle.userData.side as number) === side)
+      .sort((a, b) => b.position.z - a.position.z)
+    guns.forEach((muzzle, index) => {
+      const along = muzzle.position.z * spread
+      const jitter = (Math.random() - 0.5) * 0.5
+      this.queue.push({
+        muzzle,
+        delay: index * RIPPLE + Math.random() * 0.02,
+        x: x + fx * along + fz * jitter,
+        y,
+        z: z + fz * along - fx * jitter,
+      })
+    })
   }
 
   /** Shows a white ring where a ball meets the water. */
@@ -439,20 +592,6 @@ export class Ship {
     }
   }
 
-  /** @param muzzle - empty object at the outer end of one cannon. @returns where the ball starts and how fast it leaves. */
-  private spawnFrom(muzzle: THREE.Object3D): ShotSpawn {
-    this.flashMuzzle(muzzle)
-    const position = new THREE.Vector3()
-    muzzle.getWorldPosition(position)
-    const side = muzzle.userData.side as number
-    this.shotDir.set(side, 0, 0).transformDirection(this.body.matrixWorld)
-    const aimX = position.x + this.shotDir.x * 15
-    const aimZ = position.z + this.shotDir.z * 15
-    const velocity = launchVelocity(position, aimX, aimZ, this.shotDir)
-    position.addScaledVector(this.shotDir, 0.35)
-    return { position, velocity }
-  }
-
   /**
    * Sends one ball from a muzzle toward a point on the sea.
    * @param muzzle - Gun that is firing.
@@ -460,11 +599,11 @@ export class Ship {
    * @param aimZ - World Z inside the trained arc.
    * @returns The spawn for Rapier.
    */
-  private spawnToward(muzzle: THREE.Object3D, aimX: number, aimZ: number): ShotSpawn {
+  private spawnToward(muzzle: THREE.Object3D, aimX: number, aimZ: number, aimY = 0): ShotSpawn {
     this.flashMuzzle(muzzle)
     const position = new THREE.Vector3()
     muzzle.getWorldPosition(position)
-    const velocity = launchVelocity(position, aimX, aimZ, this.shotDir)
+    const velocity = launchVelocity(position, aimX, aimZ, this.shotDir, aimY)
     position.addScaledVector(this.shotDir, 0.35)
     return { position, velocity }
   }
@@ -482,8 +621,21 @@ export class Ship {
   }
 
   private updateBroadside(dt: number, time: number) {
-    this.fireCooldown = Math.max(this.fireCooldown - dt, 0)
+    this.reload[1] = Math.max(this.reload[1] - dt, 0)
+    this.reload[-1] = Math.max(this.reload[-1] - dt, 0)
     this.recoil = Math.max(this.recoil - dt * 2.4, 0)
+    this.heel *= Math.exp(-3.2 * dt)
+
+    if (this.queue.length) {
+      this.body.updateWorldMatrix(true, true)
+      for (let i = this.queue.length - 1; i >= 0; i -= 1) {
+        const gun = this.queue[i]
+        gun.delay -= dt
+        if (gun.delay > 0) continue
+        this.queue.splice(i, 1)
+        this.ready.push(this.spawnToward(gun.muzzle, gun.x, gun.z, gun.y))
+      }
+    }
 
     for (const flash of this.flashes) {
       if (flash.life <= 0) continue

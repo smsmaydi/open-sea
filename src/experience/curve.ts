@@ -51,6 +51,8 @@ export function applyCurve(material: THREE.Material) {
     }
   }
   material.customProgramCacheKey = () => `${previousKey()}|curve`
+  // A material drawn once before this patch keeps its old program unless it is told to rebuild.
+  material.needsUpdate = true
 }
 
 export function bendScene(scene: THREE.Object3D) {

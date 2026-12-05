@@ -26,6 +26,11 @@ export type IslandEntry = {
   href?: string
 }
 
+export type TagGroup = {
+  title: string
+  tags: string[]
+}
+
 export type IslandContent = {
   id: string
   kind: IslandKind
@@ -35,6 +40,7 @@ export type IslandContent = {
   paragraphs: string[]
   entries?: IslandEntry[]
   tags?: string[]
+  tagGroups?: TagGroup[]
   links?: IslandLink[]
   position: [number, number]
   radius: number
@@ -46,18 +52,23 @@ export type IslandContent = {
   }
 }
 
+/** One line of the controls card: the keys or gesture, then what it does. */
+export type ControlLine = [keys: string[], text: string]
+
 export type UiCopy = {
   locale: Locale
   documentTitle: string
-  sail: string
-  look: string
-  lookKey: string
-  fire: string
+  introRole: string
+  introText: string
+  start: string
+  loading: string
+  logbook: string
+  logbookHint: string
+  close: string
+  desktopControls: ControlLine[]
+  touchControls: ControlLine[]
   fireLabel: string
-  enter: string
-  leave: string
   approach: string
-  near: (name: string) => string
   comingSoon: string
   edge: string
   back: string
@@ -69,11 +80,8 @@ export type UiCopy = {
   sfxOff: string
   volume: string
   land: string
-  forward: string
   steer: string
-  left: string
-  reverse: string
-  right: string
+  aimPad: string
   languageLabel: string
   day: string
   dusk: string
@@ -100,6 +108,7 @@ type IslandSource = {
   paragraphs: Phrase[]
   entries?: EntrySource[]
   tags?: Phrase[]
+  tagGroups?: { title: Phrase; tags: (Phrase | string)[] }[]
   links?: IslandLink[]
   position: [number, number]
   radius: number
@@ -125,7 +134,7 @@ const sources: IslandSource[] = [
     eyebrow: { en: 'Safa Aydin', de: 'Safa Aydin' },
     summary: {
       en: 'AI-driven software developer, focused on frontend work in React, TypeScript, and Vite.',
-      de: 'AI-getriebener Softwareentwickler mit Schwerpunkt Frontend in React, TypeScript und Vite.',
+      de: 'AI-Driven Software Developer mit Schwerpunkt Frontend-Entwicklung in React, TypeScript und Vite.',
     },
     paragraphs: [
       {
@@ -133,9 +142,21 @@ const sources: IslandSource[] = [
         de: 'KI-Werkzeuge setze ich in Implementierung, Debugging und Code-Review ein und prüfe die Ergebnisse, bevor sie bleiben. Dazu kommen WordPress, eigene Komponenten in HTML, CSS und JavaScript sowie SEO- und GEO-Optimierung.',
       },
       {
-        en: 'I live in Dortmund and study computer science at TU Dortmund. The bachelor thesis, Cryptography Made Interactive, is a set of learning tools in React and Vite.',
-        de: 'Ich lebe in Dortmund und studiere Informatik an der TU Dortmund. Die Bachelorarbeit Cryptography Made Interactive ist eine Reihe von Lernwerkzeugen in React und Vite.',
+        en: 'Since 06/2025 I have been a working student in web development at virtic in Dortmund. I studied computer science at TU Dortmund (B.Sc., 2019 – 2026). The bachelor thesis, Cryptography Made Interactive, is a set of learning tools in React and Vite.',
+        de: 'Seit 06/2025 bin ich Werkstudent Webentwicklung bei virtic in Dortmund. Informatik habe ich an der TU Dortmund studiert (B.Sc., 2019 – 2026). Die Bachelorarbeit Cryptography Made Interactive ist eine Reihe von Lernwerkzeugen in React und Vite.',
       },
+      {
+        en: 'This site is one of those projects too: React, TypeScript, Three.js, and Rapier physics, built with AI tools and reviewed by hand.',
+        de: 'Auch diese Seite ist so ein Projekt: React, TypeScript, Three.js und Rapier-Physik, mit KI-Werkzeugen gebaut und von Hand geprüft.',
+      },
+    ],
+    tags: [
+      { en: 'Structured, self-directed work', de: 'Selbstständig und strukturiert' },
+      { en: 'Eager to learn', de: 'Ausgeprägte Lernbereitschaft' },
+      { en: 'Works well with design and specialist teams', de: 'Teamfähig mit Design und Fachabteilungen' },
+      { en: 'Problem solving', de: 'Problemlösungskompetenz' },
+      { en: 'Reliable communication', de: 'Kommunikativ und zuverlässig' },
+      { en: 'Quick to adopt new tools', de: 'Offen für neue Technologien' },
     ],
     position: [0, -44],
     radius: 12,
@@ -160,7 +181,7 @@ const sources: IslandSource[] = [
     entries: [
       {
         title: { en: 'Mode of Operation', de: 'Mode of Operation' },
-        meta: { en: 'React, React Flow, crypto-js, Web Crypto API', de: 'React, React Flow, crypto-js, Web Crypto API' },
+        meta: { en: 'React, React Flow, crypto-js, Web Crypto API, Framer Motion', de: 'React, React Flow, crypto-js, Web Crypto API, Framer Motion' },
         href: 'https://github.com/smsmaydi/mode-of-operation',
         text: {
           en: 'Shows the data flow of ECB, CBC, and CTR, with blocks for plaintext, key, and initialization vector. It includes XOR and AES, an image mode, and a download of the encrypted file.',
@@ -238,23 +259,33 @@ const sources: IslandSource[] = [
     },
     paragraphs: [
       {
-        en: 'Component architecture, connecting REST APIs, SEO and GEO, and working with design and specialist teams.',
-        de: 'Komponentenarchitektur, REST-API-Anbindung, SEO und GEO, und die Zusammenarbeit mit Design und Fachabteilungen.',
+        en: 'Mostly frontend: React components in TypeScript, built with Vite. Kotlin and Java from the university projects, VHDL from the hardware course.',
+        de: 'Vor allem Frontend: React-Komponenten in TypeScript, gebaut mit Vite. Kotlin und Java aus den Uni-Projekten, VHDL aus dem Hardwarepraktikum.',
       },
     ],
-    tags: [
-      { en: 'TypeScript', de: 'TypeScript' },
-      { en: 'JavaScript', de: 'JavaScript' },
-      { en: 'React', de: 'React' },
-      { en: 'Vite', de: 'Vite' },
-      { en: 'HTML & CSS', de: 'HTML & CSS' },
-      { en: 'WordPress', de: 'WordPress' },
-      { en: 'Kotlin', de: 'Kotlin' },
-      { en: 'Java', de: 'Java' },
-      { en: 'Python', de: 'Python' },
-      { en: 'VHDL', de: 'VHDL' },
-      { en: 'Git', de: 'Git' },
-      { en: 'SEO / GEO', de: 'SEO / GEO' },
+    tagGroups: [
+      {
+        title: { en: 'Languages', de: 'Sprachen' },
+        tags: ['TypeScript', 'JavaScript', 'HTML5', 'CSS3', 'Kotlin', 'Java', 'Python', 'VHDL'],
+      },
+      {
+        title: { en: 'Libraries and frameworks', de: 'Bibliotheken und Frameworks' },
+        tags: ['React', 'Vite', 'React Flow', 'Framer Motion', 'WordPress', 'Elementor', 'JavaFX', 'crypto-js', 'zxcvbn'],
+      },
+      {
+        title: { en: 'Tools', de: 'Werkzeuge' },
+        tags: ['Git', 'GitHub', 'NPM', 'Gradle', 'JUnit', 'Linux', 'UML'],
+      },
+      {
+        title: { en: 'Methods', de: 'Methoden' },
+        tags: [
+          { en: 'Component architecture', de: 'Komponentenarchitektur' },
+          { en: 'REST API integration', de: 'REST-API-Anbindung' },
+          { en: 'SEO / GEO analysis', de: 'SEO-/GEO-Analyse' },
+          { en: 'Agile collaboration', de: 'Agile Zusammenarbeit' },
+          { en: 'AI-assisted development', de: 'KI-gestützte Entwicklung' },
+        ],
+      },
     ],
     position: [-71, -13],
     radius: 10,
@@ -392,16 +423,16 @@ const sources: IslandSource[] = [
         title: { en: 'Working student, web development', de: 'Werkstudent Webentwicklung' },
         meta: { en: 'virtic GmbH & Co. KG, Dortmund · 06/2025 – present', de: 'virtic GmbH & Co. KG, Dortmund · 06/2025 – heute' },
         text: {
-          en: 'I build and maintain the company site with WordPress and Elementor Pro, and write HTML, CSS, and JavaScript where the design cannot be done in Elementor alone. That includes sliders with Splide.js and Swiper.js, a sitemap of more than 300 pages, and SEO and GEO with Yoast.',
-          de: 'Ich entwickle und pflege die Unternehmenswebsite mit WordPress und Elementor Pro und schreibe HTML, CSS und JavaScript, wo das Design mit Elementor allein nicht umsetzbar ist. Dazu Slider mit Splide.js und Swiper.js, eine Sitemap mit über 300 Seiten und SEO sowie GEO mit Yoast.',
+          en: 'I build and maintain the company site with WordPress and Elementor Pro, and write my own HTML, CSS, and JavaScript components where a design cannot be done in Elementor alone, including sliders and carousels with Splide.js and Swiper.js. I created more than 300 pages with a clear sitemap, organised by features, industries, and pricing, and work on SEO and GEO with Yoast SEO and keyword research, for Google and for AI search.',
+          de: 'Ich entwickle und pflege die Unternehmenswebsite mit WordPress und Elementor Pro und baue eigene Komponenten in HTML, CSS und JavaScript, wo Designvorgaben mit Elementor allein nicht umsetzbar sind, darunter Slider und Carousels mit Splide.js und Swiper.js. Ich habe über 300 Seiten mit nachvollziehbarer Sitemap-Architektur erstellt, gegliedert nach Funktionen, Branchen und Preisen, und optimiere mit Yoast SEO und Keyword-Arbeit für SEO und GEO, also für die Google-Suche und KI-Suchsysteme.',
         },
       },
       {
         title: { en: 'Content moderator', de: 'Content Moderator' },
         meta: { en: 'Majorel Dortmund GmbH (Teleperformance) · 03/2023 – 06/2025', de: 'Majorel Dortmund GmbH (Teleperformance) · 03/2023 – 06/2025' },
         text: {
-          en: 'I reviewed live streams for ByteDance in real time and decided on policy actions, and I reviewed uploaded video against the community guidelines. Unclear cases went to specialist teams by ticket, with a written record for quality review.',
-          de: 'Ich habe Live-Streams für ByteDance in Echtzeit geprüft und bei Richtlinienverstößen entschieden, und hochgeladenes Video nach den Community-Richtlinien eingeordnet. Unklare Fälle gingen per Ticket an Fachteams, mit Dokumentation für die Qualitätssicherung.',
+          en: 'I reviewed live streams for ByteDance in real time and decided on actions against policy violations, and labelled and categorised uploaded video against the community guidelines, weighing context carefully for sensitive cases. Unclear or critical cases went to specialist teams by ticket, every case was documented for quality assurance, and the work kept to quality and handling-time targets under high volume.',
+          de: 'Ich habe Live-Streams für ByteDance in Echtzeit geprüft und unmittelbar über Maßnahmen bei Richtlinienverstößen entschieden, hochgeladenes Video nach den Community-Richtlinien gekennzeichnet und kategorisiert und bei sensiblen Inhalten den Kontext sorgfältig abgewogen. Unklare oder kritische Fälle gingen per Ticket an Fachteams, jeder Fall wurde für die Qualitätssicherung dokumentiert, und die Qualitäts- und Bearbeitungszeitvorgaben wurden auch bei hohem Volumen eingehalten.',
         },
       },
       {
@@ -454,18 +485,32 @@ const sources: IslandSource[] = [
   },
 ]
 
-const uiPack: Record<Locale, Omit<UiCopy, 'locale' | 'near'> & { near: string }> = {
+const uiPack: Record<Locale, Omit<UiCopy, 'locale'>> = {
   en: {
     documentTitle: 'Safa Aydin — Open Sea',
-    sail: 'WASD or arrow keys',
-    look: 'the view follows the pointer',
-    lookKey: 'Mouse',
-    fire: 'click to aim',
+    introRole: 'AI-driven software developer · React, TypeScript, Vite',
+    introText: 'Every island holds one part of my CV. Sail up to one and drop anchor, or open the logbook and jump straight there.',
+    start: 'Set sail',
+    loading: 'Loading the harbour',
+    logbook: 'Logbook',
+    logbookHint: 'Jump straight to an island.',
+    close: 'Close',
+    desktopControls: [
+      [['W', 'A', 'S', 'D'], 'Sail'],
+      [['Mouse'], 'Aim at the water. The ring shows where the balls land'],
+      [['Click'], 'Fire the side that faces the ring'],
+      [['Space'], 'Quick broadside, locks onto palms and rocks in range'],
+      [['Enter'], 'Land at the nearest island'],
+      [['Esc'], 'Back to sea'],
+    ],
+    touchControls: [
+      [['Left stick'], 'Hold and drag to sail'],
+      [['Fire'], 'Tap for a quick broadside, or drag to aim and let go to fire'],
+      [['Tap'], 'Tap the water to fire there'],
+      [['Land'], 'Appears next to an island'],
+    ],
     fireLabel: 'Fire',
-    enter: 'ENTER to land',
-    leave: 'ESC back to sea',
     approach: 'Sail closer to an island',
-    near: 'ENTER to land',
     comingSoon: 'The link will be hung here soon.',
     edge: 'Edge of the chart. The islands are behind you.',
     back: 'Back to sea',
@@ -477,11 +522,8 @@ const uiPack: Record<Locale, Omit<UiCopy, 'locale' | 'near'> & { near: string }>
     sfxOff: 'Effects off',
     volume: 'Volume',
     land: 'Land',
-    forward: 'Forward',
     steer: 'Steer',
-    left: 'Left',
-    reverse: 'Back',
-    right: 'Right',
+    aimPad: 'Aim and fire',
     languageLabel: 'Language',
     day: 'Day',
     dusk: 'Dusk',
@@ -489,15 +531,29 @@ const uiPack: Record<Locale, Omit<UiCopy, 'locale' | 'near'> & { near: string }>
   },
   de: {
     documentTitle: 'Safa Aydin — Offene See',
-    sail: 'WASD oder Pfeiltasten',
-    look: 'der Blick folgt dem Zeiger',
-    lookKey: 'Maus',
-    fire: 'klicken zum Zielen',
+    introRole: 'AI-Driven Software Developer · React, TypeScript, Vite',
+    introText: 'Jede Insel trägt einen Teil meines Lebenslaufs. Segle hin und lege an, oder öffne das Logbuch und spring direkt dorthin.',
+    start: 'Leinen los',
+    loading: 'Der Hafen wird geladen',
+    logbook: 'Logbuch',
+    logbookHint: 'Direkt zu einer Insel springen.',
+    close: 'Schließen',
+    desktopControls: [
+      [['W', 'A', 'S', 'D'], 'Segeln'],
+      [['Maus'], 'Aufs Wasser zielen. Der Ring zeigt, wo die Kugeln einschlagen'],
+      [['Klick'], 'Die Seite feuern, die zum Ring zeigt'],
+      [['Leertaste'], 'Schnelle Breitseite, zielt auf Palmen und Felsen in Reichweite'],
+      [['Enter'], 'An der nächsten Insel anlegen'],
+      [['Esc'], 'Zurück aufs Meer'],
+    ],
+    touchControls: [
+      [['Linker Stick'], 'Halten und ziehen zum Segeln'],
+      [['Feuer'], 'Tippen für eine schnelle Breitseite, oder ziehen zum Zielen und loslassen zum Feuern'],
+      [['Tippen'], 'Aufs Wasser tippen, um dorthin zu feuern'],
+      [['Anlegen'], 'Erscheint neben einer Insel'],
+    ],
     fireLabel: 'Feuer',
-    enter: 'ENTER zum Anlegen',
-    leave: 'ESC zurück aufs Meer',
     approach: 'Segle näher an eine Insel',
-    near: 'ENTER zum Anlegen',
     comingSoon: 'Der Link wird bald hier hängen.',
     edge: 'Rand der Karte. Die Inseln liegen hinter dir.',
     back: 'Zurück aufs Meer',
@@ -509,11 +565,8 @@ const uiPack: Record<Locale, Omit<UiCopy, 'locale' | 'near'> & { near: string }>
     sfxOff: 'Effekte aus',
     volume: 'Lautstärke',
     land: 'Anlegen',
-    forward: 'Vor',
     steer: 'Steuern',
-    left: 'Links',
-    reverse: 'Zurück',
-    right: 'Rechts',
+    aimPad: 'Zielen und feuern',
     languageLabel: 'Sprache',
     day: 'Tag',
     dusk: 'Abend',
@@ -540,6 +593,10 @@ function project(source: IslandSource, locale: Locale): IslandContent {
       href: entry.href,
     })),
     tags: source.tags?.map((tag) => say(tag, locale)),
+    tagGroups: source.tagGroups?.map((group) => ({
+      title: say(group.title, locale),
+      tags: group.tags.map((tag) => (typeof tag === 'string' ? tag : say(tag, locale))),
+    })),
     links: source.links,
     position: source.position,
     radius: source.radius,
@@ -549,12 +606,7 @@ function project(source: IslandSource, locale: Locale): IslandContent {
 }
 
 function pack(locale: Locale): UiCopy {
-  const text = uiPack[locale]
-  return {
-    ...text,
-    locale,
-    near: (name) => `${name} — ${text.near}`,
-  }
+  return { ...uiPack[locale], locale }
 }
 
 export function readLocale(): Locale {
@@ -569,6 +621,14 @@ export function readLocale(): Locale {
 }
 
 export const islands: IslandContent[] = sources.map((source) => project(source, 'en'))
+
+/** Logbook order: what a reader usually looks for first. Positions on the sea do not change. */
+const LOGBOOK_ORDER: IslandKind[] = ['about', 'experience', 'projects', 'skills', 'education', 'languages', 'github', 'linkedin', 'contact']
+
+/** The islands in logbook order. Same objects as `islands`, so a locale switch updates both. */
+export const logbookIslands: IslandContent[] = [...islands].sort(
+  (a, b) => LOGBOOK_ORDER.indexOf(a.kind) - LOGBOOK_ORDER.indexOf(b.kind),
+)
 
 export function useLocale(locale: Locale): UiCopy {
   try {

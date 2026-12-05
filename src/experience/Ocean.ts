@@ -33,6 +33,8 @@ export class Ocean {
   /** The Water mesh. Its material is the addon shader. */
   readonly mesh: Water
   private readonly shores: THREE.Vector3[]
+  /** False when the mirror pass is skipped. The shader then reflects a flat sky color instead. */
+  private mirrored = true
 
   constructor() {
     const quality = readQuality()
@@ -54,6 +56,7 @@ export class Ocean {
     this.mesh.frustumCulled = false
     this.mesh.name = 'ocean'
     this.mesh.receiveShadow = false
+    this.throttleMirror(quality.reflectEvery)
 
     const material = this.mesh.material
     material.uniforms.size.value = 3.5
@@ -62,7 +65,28 @@ export class Ocean {
     material.uniforms.uShores = { value: this.shores }
     material.uniforms.uCurveOrigin = curveUniforms.uCurveOrigin
     material.uniforms.uCurve = curveUniforms.uCurve
+    material.uniforms.uSky = { value: new THREE.Color('#9cc8e4') }
+    this.mirrored = quality.reflectEvery > 0
     this.patchShader(material)
+  }
+
+  /**
+   * The Water addon renders the whole scene a second time, every frame, for its mirror.
+   * The mirror is turned down to a faint tint here, so phones and tablets skip it and keep the frame time.
+   * @param every - Redraw the mirror on every Nth frame. 0 never draws it.
+   */
+  private throttleMirror(every: number) {
+    const draw = this.mesh.onBeforeRender
+    if (every <= 0) {
+      this.mesh.onBeforeRender = () => {}
+      return
+    }
+    if (every === 1) return
+    let frame = 0
+    this.mesh.onBeforeRender = (...args) => {
+      frame = (frame + 1) % every
+      if (frame === 0) draw.apply(this.mesh, args)
+    }
   }
 
   /**
@@ -96,9 +120,16 @@ export class Ocean {
     material.fragmentShader = material.fragmentShader.replace(
       'uniform vec3 waterColor;',
       `uniform vec3 waterColor;
+      uniform vec3 uSky;
       uniform vec3 uFoam;
       uniform vec3 uShores[${SHORE_SLOTS}];`,
     )
+    if (!this.mirrored) {
+      material.fragmentShader = material.fragmentShader.replace(
+        'vec3 reflectionSample = vec3( texture2D( mirrorSampler, mirrorCoord.xy / mirrorCoord.w + distortion ) );',
+        'vec3 reflectionSample = uSky * (0.92 + distortion.x * 2.0);',
+      )
+    }
     material.fragmentShader = material.fragmentShader.replace(
       'float reflectance = rf0 + ( 1.0 - rf0 ) * pow( ( 1.0 - theta ), 5.0 );',
       'float reflectance = ( rf0 + ( 1.0 - rf0 ) * pow( ( 1.0 - theta ), 5.0 ) ) * 0.16;',
@@ -139,8 +170,9 @@ export class Ocean {
    * Day uses the example's dark green. Dusk stays in that family, only a little lighter.
    * @param color - Water body color.
    */
-  setMood(color: string) {
+  setMood(color: string, sky = '#9cc8e4') {
     ;(this.mesh.material.uniforms.waterColor.value as THREE.Color).set(color)
+    ;(this.mesh.material.uniforms.uSky.value as THREE.Color).set(sky)
   }
 
   /**

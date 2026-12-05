@@ -27,6 +27,7 @@ export class Input {
     this.keys.clear()
     this.stickX = 0
     this.stickY = 0
+    this.aim.active = false
   }
 
   /**
@@ -37,6 +38,23 @@ export class Input {
   setStick(x: number, y: number) {
     this.stickX = clampAxis(x)
     this.stickY = clampAxis(y)
+  }
+
+  /**
+   * Touch aim pad. X is right and Y is up on the screen, each in -1..1.
+   * The world turns this into a point on the water relative to the camera.
+   */
+  readonly aim = { x: 0, y: 0, active: false }
+
+  /**
+   * @param x - Right is positive.
+   * @param y - Up the screen is positive.
+   * @param active - False hides the preview.
+   */
+  setAim(x: number, y: number, active: boolean) {
+    this.aim.x = clampAxis(x)
+    this.aim.y = clampAxis(y)
+    this.aim.active = active
   }
 
   private held(codes: string[]) {

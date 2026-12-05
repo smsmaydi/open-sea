@@ -1,5 +1,5 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
-import { SHOW_DRAFT_NOTE, type Hour, type IslandContent, type Locale, type UiCopy } from '../data/content'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { SHOW_DRAFT_NOTE, logbookIslands, type Hour, type IslandContent, type Locale, type UiCopy } from '../data/content'
 import type { Input } from '../experience/Input'
 
 /** One island dot on the minimap. */
@@ -11,41 +11,37 @@ export type RadarMark = {
 }
 
 /**
+ * How the mouse crosshair is drawn.
+ * `blocked` is the bow quarter, where no gun bears. `loading` is a battery that has not reloaded yet.
+ */
+export type AimState = 'off' | 'ready' | 'loading' | 'blocked'
+
+/** Loading the models, the intro card, or sailing. */
+export type Stage = 'loading' | 'intro' | 'playing'
+
+/**
  * Methods the 3D world can call without making React redraw the whole page.
- * `setNear` holds the island the ship can enter, or null when none is in range.
  */
 export type HudHandle = {
-  /** @param island - The island beside the ship, or null when none is in range. Shows the mobile Land button. */
+  /** @param island - The island beside the ship, or null when none is in range. Shows the touch Land button. */
   setNear: (island: IslandContent | null) => void
   /** @param text - Short message shown for about two seconds. */
   flash: (text: string) => void
-  /**
-   * Redraws the minimap.
-   * @param shipX - Ship world X.
-   * @param shipZ - Ship world Z.
-   * @param yaw - Ship heading in radians. 0 faces +Z.
-   * @param marks - Island dots.
-   * @param activeId - The focused or nearest island, drawn larger.
-   */
+  /** Redraws the minimap. */
   updateRadar: (shipX: number, shipZ: number, yaw: number, marks: RadarMark[], activeId: string | null) => void
   /**
-   * Places the aim mark on the pointer. The camera never moves this mark.
+   * Places the mouse crosshair. The camera never moves this mark.
    * @param x - Left offset in canvas pixels.
    * @param y - Top offset in canvas pixels.
-   * @param visible - False while the bow cannot fire, or the view is narrow.
+   * @param state - How to draw it.
    */
-  setAim: (x: number, y: number, visible: boolean) => void
+  setAim: (x: number, y: number, state: AimState) => void
+  /** @param port - 0..1. @param starboard - 0..1. Drawn as the two halves of the reload rings. */
+  setReload: (port: number, starboard: number) => void
 }
 
 /**
  * One sound button with a percent slider that appears while the pointer is over it.
- * @param pressed - True while that bus is unmuted.
- * @param label - Accessible name of the mute button.
- * @param onToggle - Mutes or unmutes.
- * @param volume - 0 to 100.
- * @param volumeLabel - Accessible name of the slider.
- * @param onVolume - Receives the new percent.
- * @param icon - Which glyph to draw.
  */
 function VolumeControl({
   pressed,
@@ -66,7 +62,7 @@ function VolumeControl({
 }) {
   return (
     <div className="volume">
-      <button type="button" className="audio-toggle" aria-pressed={pressed} aria-label={label} onClick={onToggle}>
+      <button type="button" className="audio-toggle" aria-pressed={pressed} aria-label={label} title={label} onClick={onToggle}>
         {icon === 'music' ? (
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path
@@ -103,73 +99,53 @@ function VolumeControl({
 }
 
 type HudProps = {
-  /** Current English or German strings. */
   copy: UiCopy
   /** Which island panel is open. Null hides the panel. */
   focused: IslandContent | null
-  /** 'day' or 'dusk'. The button label comes from `copy`. */
   hour: Hour
-  /** True while the shuffled playlist is playing. */
   musicOn: boolean
-  /** True while waves and cannon sounds are audible. */
   sfxOn: boolean
-  /** Music slider, 0 to 100. */
   musicVolume: number
-  /** Effects slider, 0 to 100. */
   sfxVolume: number
-  /** Shared key and touch state. The pad writes virtual keys into this. */
+  /** Shared key and touch state. The pads write into this. */
   input: Input
-  /** @param locale - 'en' or 'de'. */
+  /** True on phones and tablets. Shows the stick and the fire pad instead of the keyboard hints. */
+  touch: boolean
+  stage: Stage
+  /** Model loading progress, 0..1. */
+  progress: number
+  onStart: () => void
+  /** @param id - Island chosen in the logbook. */
+  onTravel: (id: string) => void
   onLocale: (locale: Locale) => void
   onHour: () => void
   onToggleMusic: () => void
   onToggleSfx: () => void
-  /** @param value - Percent from 0 to 100. */
   onMusicVolume: (value: number) => void
-  /** @param value - Percent from 0 to 100. */
   onSfxVolume: (value: number) => void
   onEnter: () => void
   onExit: () => void
-  onFire: () => void
+  onQuickFire: () => void
+  /** @param x - Pad X, -1..1. @param y - Pad Y, -1..1, up is positive. */
+  onStickFire: (x: number, y: number) => void
 }
 
 /**
- * The HTML overlay: language, time of day, sound, hints, radar, island panel, and touch controls.
+ * The HTML overlay: intro, language, time of day, sound, logbook, hints, radar, island panel, and touch controls.
  * The canvas stays underneath. Buttons opt back into pointer events through the stylesheet.
  */
-export const Hud = forwardRef<HudHandle, HudProps>(function Hud(
-  {
-    copy,
-    focused,
-    hour,
-    musicOn,
-    sfxOn,
-    musicVolume,
-    sfxVolume,
-    input,
-    onLocale,
-    onHour,
-    onToggleMusic,
-    onToggleSfx,
-    onMusicVolume,
-    onSfxVolume,
-    onEnter,
-    onExit,
-    onFire,
-  },
-  ref,
-) {
+export const Hud = forwardRef<HudHandle, HudProps>(function Hud(props, ref) {
+  const { copy, focused, hour, input, touch, stage } = props
   const rootRef = useRef<HTMLDivElement>(null)
   const toastRef = useRef<HTMLDivElement>(null)
   const radarRef = useRef<HTMLCanvasElement>(null)
   const aimRef = useRef<HTMLDivElement>(null)
   const toastTimer = useRef(0)
+  const [logbook, setLogbook] = useState(false)
 
   useImperativeHandle(ref, () => ({
     setNear(island) {
-      const root = rootRef.current
-      if (!root) return
-      root.classList.toggle('is-near', Boolean(island))
+      rootRef.current?.classList.toggle('is-near', Boolean(island))
     },
     flash(text) {
       const toast = toastRef.current
@@ -177,7 +153,7 @@ export const Hud = forwardRef<HudHandle, HudProps>(function Hud(
       toast.textContent = text
       toast.classList.add('is-on')
       window.clearTimeout(toastTimer.current)
-      toastTimer.current = window.setTimeout(() => toast.classList.remove('is-on'), 1700)
+      toastTimer.current = window.setTimeout(() => toast.classList.remove('is-on'), 1900)
     },
     updateRadar(shipX, shipZ, yaw, marks, activeId) {
       const radar = radarRef.current
@@ -185,50 +161,82 @@ export const Hud = forwardRef<HudHandle, HudProps>(function Hud(
       if (!radar || !ctx) return
       drawRadar(ctx, radar, shipX, shipZ, yaw, marks, activeId)
     },
-    setAim(x, y, visible) {
+    setAim(x, y, state) {
       const aim = aimRef.current
       if (!aim) return
-      aim.classList.toggle('is-on', visible)
-      aim.style.transform = `translate(${x}px, ${y}px)`
+      aim.dataset.state = state
+      aim.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    },
+    setReload(port, starboard) {
+      const root = rootRef.current
+      if (!root) return
+      root.style.setProperty('--port', String(port))
+      root.style.setProperty('--star', String(starboard))
     },
   }))
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), [])
 
-  const hints: [string, string[]][] = [
-    [copy.sail, ['W', 'A', 'S', 'D']],
-    [copy.look, [copy.lookKey]],
-    [copy.fire, [copy.left]],
-    [copy.enter, ['Enter']],
-    [copy.leave, ['Esc']],
-  ]
+  useEffect(() => {
+    if (!logbook) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code === 'Escape') setLogbook(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [logbook])
+
+  const travel = (id: string) => {
+    setLogbook(false)
+    props.onTravel(id)
+  }
+
+  const classes = ['hud']
+  if (focused) classes.push('is-focused')
+  if (touch) classes.push('is-touch')
+  if (stage !== 'playing') classes.push('is-intro')
 
   return (
-      <div ref={rootRef} className={focused ? 'hud is-focused' : 'hud'}>
+    <div ref={rootRef} className={classes.join(' ')}>
       <div className="vignette" />
-      <div ref={aimRef} className="crosshair" aria-hidden="true" />
+      <div ref={aimRef} className="crosshair" data-state="off" aria-hidden="true" />
       <div className="sound-dock">
         <VolumeControl
-          pressed={musicOn}
-          label={musicOn ? copy.musicOn : copy.musicOff}
-          onToggle={onToggleMusic}
-          volume={musicVolume}
+          pressed={props.musicOn}
+          label={props.musicOn ? copy.musicOn : copy.musicOff}
+          onToggle={props.onToggleMusic}
+          volume={props.musicVolume}
           volumeLabel={copy.volume}
-          onVolume={onMusicVolume}
+          onVolume={props.onMusicVolume}
           icon="music"
         />
         <VolumeControl
-          pressed={sfxOn}
-          label={sfxOn ? copy.sfxOn : copy.sfxOff}
-          onToggle={onToggleSfx}
-          volume={sfxVolume}
+          pressed={props.sfxOn}
+          label={props.sfxOn ? copy.sfxOn : copy.sfxOff}
+          onToggle={props.onToggleSfx}
+          volume={props.sfxVolume}
           volumeLabel={copy.volume}
-          onVolume={onSfxVolume}
+          onVolume={props.onSfxVolume}
           icon="sfx"
         />
       </div>
       <div className="corner">
-        <button type="button" className="hour" aria-pressed={hour === 'dusk'} aria-label={copy.timeLabel} onClick={onHour}>
+        <button
+          type="button"
+          className="chip logbook-toggle"
+          aria-label={copy.logbook}
+          title={copy.logbook}
+          aria-haspopup="dialog"
+          aria-expanded={logbook}
+          onClick={() => setLogbook((open) => !open)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+            <path fill="currentColor" d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1z" />
+          </svg>
+          <span>{copy.logbook}</span>
+        </button>
+        <button type="button" className="chip hour" aria-pressed={hour === 'dusk'} aria-label={copy.timeLabel} onClick={props.onHour}>
           {hour === 'dusk' ? copy.dusk : copy.day}
         </button>
         <div className="langs" role="group" aria-label={copy.languageLabel}>
@@ -236,47 +244,184 @@ export const Hud = forwardRef<HudHandle, HudProps>(function Hud(
             <button
               key={locale}
               type="button"
+              aria-pressed={copy.locale === locale}
               className={copy.locale === locale ? 'is-active' : undefined}
-              onClick={() => onLocale(locale)}
+              onClick={() => props.onLocale(locale)}
             >
               {locale.toUpperCase()}
             </button>
           ))}
         </div>
       </div>
-      <div className="hints">
-        {hints.map(([label, keys]) => (
-          <span className="hint" key={label}>
-            {keys.map((key) => (
-              <kbd key={key}>{key}</kbd>
-            ))}
-            {label}
-          </span>
-        ))}
-      </div>
+      {!touch ? (
+        <div className="hints">
+          {copy.desktopControls.map(([keys, label]) => (
+            <span className="hint" key={label}>
+              {keys.map((key) => (
+                <kbd key={key}>{key}</kbd>
+              ))}
+              {label}
+            </span>
+          ))}
+        </div>
+      ) : null}
       <div ref={toastRef} className="toast" role="status" />
-      <canvas ref={radarRef} className="radar" width={148} height={148} />
-      <aside className={focused ? 'panel is-open' : 'panel'} aria-hidden={focused ? 'false' : 'true'}>
-        {focused ? <IslandPanel island={focused} copy={copy} onExit={onExit} /> : null}
+      <canvas ref={radarRef} className="radar" width={148} height={148} aria-hidden="true" />
+      <aside className={focused ? 'panel is-open' : 'panel'} aria-hidden={focused ? 'false' : 'true'} aria-label={focused?.title}>
+        {focused ? <IslandPanel island={focused} copy={copy} onExit={props.onExit} /> : null}
       </aside>
-      <TouchControls copy={copy} input={input} onEnter={onEnter} onFire={onFire} />
+      {touch ? (
+        <TouchControls
+          copy={copy}
+          input={input}
+          onEnter={props.onEnter}
+          onQuickFire={props.onQuickFire}
+          onStickFire={props.onStickFire}
+        />
+      ) : null}
+      {logbook ? <Logbook copy={copy} activeId={focused?.id ?? null} onPick={travel} onClose={() => setLogbook(false)} /> : null}
+      {stage !== 'playing' ? (
+        <Intro
+          copy={copy}
+          touch={touch}
+          ready={stage === 'intro'}
+          progress={props.progress}
+          onStart={props.onStart}
+          onLogbook={() => {
+            props.onStart()
+            setLogbook(true)
+          }}
+        />
+      ) : null}
     </div>
   )
 })
 
+/**
+ * The first card: who this is, how to sail, and the loading bar.
+ * The start button is also the first gesture, which browsers need before any sound can play.
+ */
+function Intro({
+  copy,
+  touch,
+  ready,
+  progress,
+  onStart,
+  onLogbook,
+}: {
+  copy: UiCopy
+  touch: boolean
+  ready: boolean
+  progress: number
+  onStart: () => void
+  onLogbook: () => void
+}) {
+  const startRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (ready) startRef.current?.focus({ preventScroll: true })
+  }, [ready])
+  const controls = touch ? copy.touchControls : copy.desktopControls
+  return (
+    <div className="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title">
+      <div className="intro-card">
+        <p className="eyebrow">Portfolio</p>
+        <h1 id="intro-title">Safa Aydin</h1>
+        <p className="intro-role">{copy.introRole}</p>
+        <p className="intro-text">{copy.introText}</p>
+        <ul className="intro-controls">
+          {controls.map(([keys, label]) => (
+            <li key={label}>
+              <span className="intro-keys">
+                {keys.map((key) => (
+                  <kbd key={key}>{key}</kbd>
+                ))}
+              </span>
+              <span>{label}</span>
+            </li>
+          ))}
+        </ul>
+        <div className="intro-actions">
+          <button ref={startRef} type="button" className="start" disabled={!ready} onClick={onStart}>
+            {ready ? copy.start : `${copy.loading} ${Math.round(progress * 100)}%`}
+          </button>
+          <button type="button" className="ghost" disabled={!ready} onClick={onLogbook}>
+            {copy.logbook}
+          </button>
+        </div>
+        <div className="intro-progress" aria-hidden="true">
+          <span style={{ transform: `scaleX(${ready ? 1 : Math.max(progress, 0.04)})` }} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Every island in one list, for visitors who would rather read than sail. */
+function Logbook({
+  copy,
+  activeId,
+  onPick,
+  onClose,
+}: {
+  copy: UiCopy
+  activeId: string | null
+  onPick: (id: string) => void
+  onClose: () => void
+}) {
+  const firstRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    firstRef.current?.focus({ preventScroll: true })
+  }, [])
+  return (
+    <div className="logbook" role="dialog" aria-modal="true" aria-labelledby="logbook-title">
+      <div className="logbook-scrim" onClick={onClose} />
+      <div className="logbook-card">
+        <header>
+          <div>
+            <h2 id="logbook-title">{copy.logbook}</h2>
+            <p>{copy.logbookHint}</p>
+          </div>
+          <button type="button" className="close" aria-label={copy.close} onClick={onClose}>
+            ×
+          </button>
+        </header>
+        <ul>
+          {logbookIslands.map((island, index) => (
+            <li key={island.id}>
+              <button
+                ref={index === 0 ? firstRef : undefined}
+                type="button"
+                className={island.id === activeId ? 'is-active' : undefined}
+                onClick={() => onPick(island.id)}
+              >
+                <span className="dot" style={{ background: island.accent }} />
+                <span className="logbook-text">
+                  <strong>{island.title}</strong>
+                  <small>{island.summary}</small>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  )
+}
+
 type PanelProps = {
-  /** The island whose text is on screen. */
   island: IslandContent
   copy: UiCopy
-  /** Closes the panel and returns the camera to the ship. */
   onExit: () => void
 }
 
 /**
  * The reading panel for one island.
- * @returns The article, links, and the back button.
  */
 function IslandPanel({ island, copy, onExit }: PanelProps) {
+  const bodyRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    bodyRef.current?.parentElement?.scrollTo({ top: 0 })
+  }, [island.id])
   return (
     <>
       <div className="accent" style={{ background: island.accent }} />
@@ -286,7 +431,7 @@ function IslandPanel({ island, copy, onExit }: PanelProps) {
       <p className="eyebrow">{island.eyebrow}</p>
       <h2>{island.title}</h2>
       <p className="summary">{island.summary}</p>
-      <div className="body">
+      <div className="body" ref={bodyRef}>
         {island.paragraphs.map((paragraph) => (
           <p key={paragraph}>{paragraph}</p>
         ))}
@@ -297,6 +442,7 @@ function IslandPanel({ island, copy, onExit }: PanelProps) {
                 {entry.href ? (
                   <a className="entry-title" href={entry.href} target="_blank" rel="noreferrer">
                     {entry.title}
+                    <span aria-hidden="true"> ↗</span>
                   </a>
                 ) : (
                   <h3>{entry.title}</h3>
@@ -307,13 +453,25 @@ function IslandPanel({ island, copy, onExit }: PanelProps) {
             ))}
           </div>
         ) : null}
+        {island.tagGroups?.length
+          ? island.tagGroups.map((group) => (
+              <section className="tag-group" key={group.title}>
+                <h3>{group.title}</h3>
+                <ul className="tags">
+                  {group.tags.map((tag) => (
+                    <li key={tag}>{tag}</li>
+                  ))}
+                </ul>
+              </section>
+            ))
+          : null}
         {island.tags?.length ? (
           <ul className="tags">
             {island.tags.map((tag) => (
               <li key={tag}>{tag}</li>
             ))}
           </ul>
-        ) : island.kind === 'skills' ? (
+        ) : island.kind === 'skills' && !island.tagGroups?.length ? (
           <p className="empty">{copy.emptyTags}</p>
         ) : null}
         {island.links?.length ? (
@@ -339,19 +497,9 @@ function IslandPanel({ island, copy, onExit }: PanelProps) {
   )
 }
 
-type TouchProps = {
-  copy: UiCopy
-  /** Receives the stick axes while a finger is dragging it. */
-  input: Input
-  onEnter: () => void
-  onFire: () => void
-}
-
 /**
  * A held stick, like a controller's left analog.
  * Drag distance sets speed and turn. Releasing it springs back to the center.
- * @param input - Sail input. The stick writes axes in -1..1.
- * @param label - Accessible name.
  */
 function SteerStick({ input, label }: { input: Input; label: string }) {
   const base = useRef<HTMLDivElement>(null)
@@ -371,7 +519,7 @@ function SteerStick({ input, label }: { input: Input; label: string }) {
       dx = (dx / len) * max
       dy = (dy / len) * max
     }
-    knobEl.style.transform = `translate(${dx}px, ${dy}px)`
+    knobEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`
     const nx = max > 0 ? dx / max : 0
     const ny = max > 0 ? -dy / max : 0
     const mag = Math.hypot(nx, ny)
@@ -385,7 +533,7 @@ function SteerStick({ input, label }: { input: Input; label: string }) {
 
   const release = () => {
     active.current = null
-    if (knob.current) knob.current.style.transform = 'translate(0px, 0px)'
+    if (knob.current) knob.current.style.transform = 'translate3d(0, 0, 0)'
     input.setStick(0, 0)
   }
 
@@ -427,38 +575,112 @@ function SteerStick({ input, label }: { input: Input; label: string }) {
   )
 }
 
+/** How far, in CSS pixels, a thumb drags the fire pad for the longest shot. */
+const PAD_REACH = 78
+/** Movement under this many pixels still counts as a tap. */
+const TAP_SLOP = 12
+
 /**
- * On-screen sail, land, and fire controls.
- * Fire repeats while the button is held. A failed pointer capture still fires the first shot.
+ * The fire pad, the way mobile shooters handle it:
+ * a tap fires a quick broadside that locks onto the nearest palm or rock,
+ * a drag aims with a ring on the water, and letting go fires. Dragging back to the middle cancels.
  */
-function TouchControls({ copy, input, onEnter, onFire }: TouchProps) {
-  const repeat = useRef(0)
+function FirePad({
+  input,
+  label,
+  aimLabel,
+  onQuick,
+  onAimFire,
+}: {
+  input: Input
+  label: string
+  aimLabel: string
+  onQuick: () => void
+  onAimFire: (x: number, y: number) => void
+}) {
+  const knob = useRef<HTMLSpanElement>(null)
+  const gesture = useRef<{ id: number; x: number; y: number; t: number; dragging: boolean; nx: number; ny: number } | null>(null)
 
-  useEffect(() => () => window.clearInterval(repeat.current), [])
+  const reset = () => {
+    gesture.current = null
+    input.setAim(0, 0, false)
+    if (knob.current) knob.current.style.transform = 'translate3d(0, 0, 0)'
+  }
 
+  return (
+    <button
+      type="button"
+      className="fire-touch"
+      aria-label={`${label}. ${aimLabel}`}
+      onPointerDown={(event) => {
+        event.preventDefault()
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // A tap still fires without capture.
+        }
+        gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, t: performance.now(), dragging: false, nx: 0, ny: 0 }
+      }}
+      onPointerMove={(event) => {
+        const g = gesture.current
+        if (!g || g.id !== event.pointerId) return
+        let dx = event.clientX - g.x
+        let dy = event.clientY - g.y
+        const len = Math.hypot(dx, dy)
+        if (!g.dragging && len < TAP_SLOP) return
+        g.dragging = true
+        if (len > PAD_REACH) {
+          dx = (dx / len) * PAD_REACH
+          dy = (dy / len) * PAD_REACH
+        }
+        g.nx = dx / PAD_REACH
+        g.ny = -dy / PAD_REACH
+        input.setAim(g.nx, g.ny, true)
+        if (knob.current) knob.current.style.transform = `translate3d(${dx * 0.4}px, ${dy * 0.4}px, 0)`
+        event.currentTarget.classList.toggle('is-cancel', Math.hypot(g.nx, g.ny) < 0.2)
+      }}
+      onPointerUp={(event) => {
+        const g = gesture.current
+        if (!g || g.id !== event.pointerId) return
+        event.currentTarget.classList.remove('is-cancel')
+        if (g.dragging) {
+          if (Math.hypot(g.nx, g.ny) >= 0.2) onAimFire(g.nx, g.ny)
+        } else if (performance.now() - g.t < 450) onQuick()
+        reset()
+      }}
+      onPointerCancel={(event) => {
+        event.currentTarget.classList.remove('is-cancel')
+        reset()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          onQuick()
+        }
+      }}
+    >
+      <span className="fire-ring" aria-hidden="true" />
+      <span ref={knob} className="fire-knob">
+        {label}
+      </span>
+    </button>
+  )
+}
+
+type TouchProps = {
+  copy: UiCopy
+  input: Input
+  onEnter: () => void
+  onQuickFire: () => void
+  onStickFire: (x: number, y: number) => void
+}
+
+/** On-screen sail, land, and fire controls. */
+function TouchControls({ copy, input, onEnter, onQuickFire, onStickFire }: TouchProps) {
   return (
     <div className="touch">
       <SteerStick input={input} label={copy.steer} />
-      <button
-        type="button"
-        className="fire-touch"
-        onPointerDown={(event) => {
-          event.preventDefault()
-          onFire()
-          try {
-            event.currentTarget.setPointerCapture(event.pointerId)
-          } catch {
-            // The first shot already left the muzzle.
-          }
-          window.clearInterval(repeat.current)
-          repeat.current = window.setInterval(onFire, 220)
-        }}
-        onPointerUp={() => window.clearInterval(repeat.current)}
-        onPointerCancel={() => window.clearInterval(repeat.current)}
-        onLostPointerCapture={() => window.clearInterval(repeat.current)}
-      >
-        {copy.fireLabel}
-      </button>
+      <FirePad input={input} label={copy.fireLabel} aimLabel={copy.aimPad} onQuick={onQuickFire} onAimFire={onStickFire} />
       <button
         type="button"
         className="enter-touch"
@@ -475,13 +697,6 @@ function TouchControls({ copy, input, onEnter, onFire }: TouchProps) {
 
 /**
  * Paints the round minimap. Canvas +Y is world +Z, so the arrow uses PI minus the ship yaw.
- * @param ctx - The radar's 2D context.
- * @param radar - The canvas element, resized for the device pixel ratio.
- * @param shipX - Ship world X.
- * @param shipZ - Ship world Z.
- * @param yaw - Ship heading in radians.
- * @param marks - Island dots.
- * @param activeId - Island drawn larger.
  */
 function drawRadar(
   ctx: CanvasRenderingContext2D,

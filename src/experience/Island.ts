@@ -42,6 +42,8 @@ export type WorldProp = {
   height: number
   position: [number, number, number]
   rotation: [number, number, number]
+  /** Set once a cannonball has toppled or pushed it. Quick shots stop picking it as a target. */
+  down?: boolean
 }
 
 function hashId(id: string) {
@@ -114,8 +116,35 @@ export class Island {
     return this.data.radius + TUNE.triggerPadding
   }
 
+  /** Outer edge of the shore at its widest point, plus the sand bevel. Used for coarse range checks. */
   get collisionRadius() {
     return this.data.radius + TUNE.collisionPadding
+  }
+
+  /**
+   * Distance from the island center to the waterline in one direction.
+   * @param angle - atan2(dx, dz) of the direction, in world space. Islands are never rotated.
+   */
+  shoreAt(angle: number) {
+    return this.coast.radiusAt(angle) + 0.18
+  }
+
+  /** The shoreline outline in island-local XZ, for the cannonball collider. */
+  get shorePoints() {
+    return this.coast.points
+  }
+
+  /**
+   * Where a ship should wait off the dock, facing the island.
+   * @returns World x, z, and the heading in radians.
+   */
+  anchorage() {
+    const reach = this.data.radius + 6.5
+    return {
+      x: this.group.position.x + this.centerDir.x * reach,
+      z: this.group.position.z + this.centerDir.z * reach,
+      yaw: Math.atan2(-this.centerDir.x, -this.centerDir.z),
+    }
   }
 
   private mesh(geometry: THREE.BufferGeometry, material: THREE.Material) {
