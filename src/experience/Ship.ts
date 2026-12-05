@@ -1,7 +1,8 @@
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { applyCurve } from './curve'
+import { loadGltf } from './kit'
 import { TUNE } from './settings'
+import { Wake } from './Wake'
 import { waveHeight } from './waves'
 
 const FLASH_HOT = new THREE.Color('#ffb15a')
@@ -150,11 +151,6 @@ const HULL_SIDE = 1.5
 /** Extra room the bow or stern needs over the side, since the hull is longer than it is wide. */
 const HULL_END = 1.9
 
-type WakeItem = {
-  mesh: THREE.Mesh
-  life: number
-}
-
 type ShotSpawn = {
   position: THREE.Vector3
   velocity: THREE.Vector3
@@ -189,8 +185,9 @@ type Splash = {
 export class Ship {
   /** Hull, masts, and everything that sails with the ship. */
   readonly group = new THREE.Group()
-  /** Wake ribbons live here, in world space, so they do not inherit the hull turn. */
+  /** Wake and splashes live here, in world space, so they do not inherit the hull turn. */
   readonly effects = new THREE.Group()
+  private readonly wake = new Wake()
   /** Flat world position used by sailing and the minimap. */
   readonly position = new THREE.Vector3()
   /** Heading in radians. 0 looks toward +Z. The ship starts facing -Z. */
@@ -198,13 +195,9 @@ export class Ship {
   /** Meters per second. Negative means the ship is reversing. */
   speed = 0
 
-  private readonly body = new THREE.Group()
-  private readonly wake: WakeItem[] = []
-  private wakeClock = 0
-  private wakeSide = 0
+  /** The hull that heels and pitches. Gulls perch on it. */
+  readonly body = new THREE.Group()
   private edgeLatched = false
-  private readonly sternLocal = new THREE.Vector3()
-  private readonly sternWorld = new THREE.Vector3()
   private readonly shotDir = new THREE.Vector3()
   private readonly muzzles: THREE.Object3D[] = []
   private readonly flashes: Puff[] = []
@@ -224,7 +217,7 @@ export class Ship {
     this.group.add(this.body)
     this.placeGuns()
     this.loadHull()
-    this.createWake()
+    this.effects.add(this.wake.group)
     this.createBroadside()
     this.position.set(0, 0, 4)
     this.syncHull(0)
@@ -234,9 +227,9 @@ export class Ship {
    * Loads the kit galleon and turns its bow onto local +Z.
    */
   private loadHull() {
-    const loader = new GLTFLoader()
-    loader.load('/models/Ship_Large.gltf', (gltf) => {
-      const hull = gltf.scene
+    void loadGltf('Ship_Large').then((gltf) => {
+      // The rival ship clones the same file, so the player's hull is a clone too and the source stays clean.
+      const hull = gltf.scene.clone(true)
       const scale = 0.46
       const centerX = (-9.517061233520508 + 5.915895462036133) / 2
       hull.scale.setScalar(scale)
@@ -283,25 +276,6 @@ export class Ship {
   }
 
 
-  private createWake() {
-    const geometry = new THREE.PlaneGeometry(1.15, 2.1)
-    for (let i = 0; i < 20; i += 1) {
-      const material = new THREE.MeshBasicMaterial({
-        color: '#e7f7ff',
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-      const mesh = new THREE.Mesh(geometry, material)
-      mesh.rotation.order = 'YXZ'
-      mesh.visible = false
-      mesh.renderOrder = 2
-      this.effects.add(mesh)
-      this.wake.push({ mesh, life: 0 })
-    }
-  }
-
   private syncHull(time: number) {
     const x = this.position.x
     const z = this.position.z
@@ -342,37 +316,6 @@ export class Ship {
       const forwardDot = Math.sin(this.yaw) * nx + Math.cos(this.yaw) * nz
       if (forwardDot < 0.2 && this.speed > 0) this.speed = 0
       if (forwardDot > -0.2 && this.speed < 0) this.speed = 0
-    }
-  }
-
-  private spawnWake(time: number) {
-    const item = this.wake.find((wake) => wake.life <= 0)
-    if (!item) return
-    this.wakeSide = 1 - this.wakeSide
-    const side = this.wakeSide === 0 ? 0.75 : -0.75
-    this.sternLocal.set(side > 0 ? 0.95 : -0.95, 0.2, -3.35)
-    this.body.updateMatrixWorld()
-    this.sternWorld.copy(this.sternLocal).applyMatrix4(this.body.matrixWorld)
-    item.life = 1
-    item.mesh.visible = true
-    item.mesh.position.copy(this.sternWorld)
-    item.mesh.position.y = waveHeight(this.sternWorld.x, this.sternWorld.z, time) + 0.08
-    item.mesh.rotation.set(-Math.PI / 2, this.yaw, 0)
-    item.mesh.scale.set(0.7 + Math.abs(this.speed) * 0.03, 1, 1)
-  }
-
-  private updateWake(dt: number, time: number) {
-    for (const item of this.wake) {
-      if (item.life <= 0) continue
-      item.life -= dt * 0.55
-      const material = item.mesh.material as THREE.MeshBasicMaterial
-      material.opacity = Math.max(item.life, 0) * 0.32
-      item.mesh.scale.x += dt * 0.45
-      item.mesh.position.y = waveHeight(item.mesh.position.x, item.mesh.position.z, time) + 0.07
-      if (item.life <= 0) {
-        item.mesh.visible = false
-        material.opacity = 0
-      }
     }
   }
 
@@ -418,14 +361,7 @@ export class Ship {
 
     this.syncHull(time)
 
-    if (!locked && this.speed > 1.4) {
-      this.wakeClock += dt
-      if (this.wakeClock > 0.07) {
-        this.wakeClock = 0
-        this.spawnWake(time)
-      }
-    }
-    this.updateWake(dt, time)
+    this.wake.update(this.position.x, this.position.z, this.yaw, this.speed, TUNE.maxSpeed, time)
     this.updateBroadside(dt, time)
   }
 
@@ -439,10 +375,7 @@ export class Ship {
     this.position.set(x, 0, z)
     this.yaw = yaw
     this.speed = 0
-    for (const item of this.wake) {
-      item.life = 0
-      item.mesh.visible = false
-    }
+    this.wake.clear()
   }
 
   /**

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { CLOUD_SHADOW_GLSL, cloudShadowUniforms } from './env'
 
 export const curveUniforms = {
   uCurveOrigin: { value: new THREE.Vector2() },
@@ -11,21 +12,32 @@ export function curveDrop(x: number, z: number, originX: number, originZ: number
   return (dx * dx + dz * dz) * curveUniforms.uCurve.value
 }
 
+/** Instanced meshes place each copy with `instanceMatrix`, so the bend has to see that too. */
+const CURVE_MODEL = `
+mat4 curveModel = modelMatrix;
+#ifdef USE_INSTANCING
+curveModel = modelMatrix * instanceMatrix;
+#endif
+`
+
 const CURVE_VERTEX = `
 {
-  vec4 curveWorld = modelMatrix * vec4(transformed, 1.0);
+  ${CURVE_MODEL}
+  vec4 curveWorld = curveModel * vec4(transformed, 1.0);
+  vCloudXZ = curveWorld.xz;
   vec2 curveDelta = curveWorld.xz - uCurveOrigin;
   curveWorld.y -= dot(curveDelta, curveDelta) * uCurve;
-  transformed = (inverse(modelMatrix) * curveWorld).xyz;
+  transformed = (inverse(curveModel) * curveWorld).xyz;
 }
 `
 
 const CURVE_NORMAL = `
 {
-  vec3 curveBase = (modelMatrix * vec4(position, 1.0)).xyz;
+  ${CURVE_MODEL}
+  vec3 curveBase = (curveModel * vec4(position, 1.0)).xyz;
   vec2 curveNd = curveBase.xz - uCurveOrigin;
   vec3 curveTilt = vec3(curveNd.x, 0.0, curveNd.y) * (2.0 * uCurve);
-  objectNormal = normalize(objectNormal + inverse(mat3(modelMatrix)) * curveTilt);
+  objectNormal = normalize(objectNormal + inverse(mat3(curveModel)) * curveTilt);
 }
 `
 
@@ -43,14 +55,34 @@ export function applyCurve(material: THREE.Material) {
       '#include <common>',
       `#include <common>
       uniform vec2 uCurveOrigin;
-      uniform float uCurve;`,
+      uniform float uCurve;
+      varying vec2 vCloudXZ;`,
     )
+    // Lit materials dim their direct sunlight under a passing cloud. Ambient light stays, so shade is soft.
+    if (shader.fragmentShader.includes('#include <lights_fragment_end>')) {
+      Object.assign(shader.uniforms, cloudShadowUniforms())
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vCloudXZ;
+        ${CLOUD_SHADOW_GLSL}`,
+      )
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        {
+          float cloudLit = cloudLight(vCloudXZ);
+          reflectedLight.directDiffuse *= cloudLit;
+          reflectedLight.directSpecular *= cloudLit;
+        }`,
+      )
+    }
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${CURVE_VERTEX}`)
     if (shader.vertexShader.includes('#include <beginnormal_vertex>')) {
       shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>\n${CURVE_NORMAL}`)
     }
   }
-  material.customProgramCacheKey = () => `${previousKey()}|curve`
+  material.customProgramCacheKey = () => `${previousKey()}|curve2`
   // A material drawn once before this patch keeps its old program unless it is told to rebuild.
   material.needsUpdate = true
 }

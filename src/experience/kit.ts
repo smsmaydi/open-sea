@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import { applyCurve } from './curve'
 
 const loader = new GLTFLoader()
@@ -46,4 +46,21 @@ export function loadKit(name: string, into: THREE.Object3D) {
       waiters.delete(name)
     },
   )
+}
+
+const whole = new Map<string, Promise<GLTF>>()
+
+/**
+ * Loads a kit file once and shares the parsed result, including its animations.
+ * Callers clone what they need. Skinned models must be cloned with SkeletonUtils.
+ * @param name - File name without the folder or extension.
+ * @returns The parsed glTF.
+ */
+export function loadGltf(name: string) {
+  let pending = whole.get(name)
+  if (!pending) {
+    pending = loader.loadAsync(`/models/${name}.gltf`)
+    whole.set(name, pending)
+  }
+  return pending
 }

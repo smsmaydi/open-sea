@@ -8,6 +8,9 @@ import { FOG, readQuality } from './experience/settings'
 import { Hud, type HudHandle, type Stage } from './ui/Hud'
 import { SeaWorld, type SeaHandle } from './world/SeaWorld'
 
+/** Where both sound sliders start, in percent. */
+const DEFAULT_VOLUME = 50
+
 /** The start button unlocks after this long even if one model never answers. */
 const LOAD_TIMEOUT = 12000
 
@@ -18,15 +21,20 @@ const LOAD_TIMEOUT = 12000
 export function App() {
   const quality = useMemo(readQuality, [])
   const input = useMemo(() => new Input(), [])
-  const audio = useMemo(() => new SeaAudio(), [])
+  const audio = useMemo(() => {
+    const sea = new SeaAudio()
+    sea.setMusicVolume(DEFAULT_VOLUME / 100)
+    sea.setSfxVolume(DEFAULT_VOLUME / 100)
+    return sea
+  }, [])
   const hud = useRef<HudHandle>(null)
   const sea = useRef<SeaHandle>(null)
   const [copy, setCopy] = useState(initialCopy)
   const [hour, setHour] = useState<Hour>(readHour)
   const [musicOn, setMusicOn] = useState(true)
   const [sfxOn, setSfxOn] = useState(true)
-  const [musicVolume, setMusicVolume] = useState(100)
-  const [sfxVolume, setSfxVolume] = useState(100)
+  const [musicVolume, setMusicVolume] = useState(DEFAULT_VOLUME)
+  const [sfxVolume, setSfxVolume] = useState(DEFAULT_VOLUME)
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [stage, setStage] = useState<Stage>('loading')
   const [progress, setProgress] = useState(0)
@@ -79,9 +87,10 @@ export function App() {
     setCopy(next)
   }
 
-  /** Toggles the warm evening light and remembers the choice. */
+  /** Runs the sky on to the next part of the day and remembers it for the next visit. */
   const toggleHour = () => {
-    const next: Hour = hour === 'day' ? 'dusk' : 'day'
+    const next = sea.current?.advanceHour()
+    if (!next) return
     storeHour(next)
     setHour(next)
   }
@@ -136,6 +145,8 @@ export function App() {
           onRadar={(shipX, shipZ, yaw, marks, activeId) => hud.current?.updateRadar(shipX, shipZ, yaw, marks, activeId)}
           onAim={(x, y, state) => hud.current?.setAim(x, y, state)}
           onReload={(port, starboard) => hud.current?.setReload(port, starboard)}
+          onHour={setHour}
+          onCallout={(text, x, y) => hud.current?.callout(text, x, y)}
         />
       </Canvas>
       <Hud

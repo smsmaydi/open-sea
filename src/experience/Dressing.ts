@@ -1,22 +1,10 @@
 import * as THREE from 'three'
-import type { Hour } from '../data/content'
-import { FOG } from './settings'
 import { lit, mats } from './materials'
 import { coastShape, makeCoast } from './coast'
 import { loadKit } from './kit'
 import type { Collider } from './Ship'
 import type { Shore } from './Ocean'
 import { waveHeight } from './waves'
-
-type Bird = {
-  group: THREE.Group
-  left: THREE.Mesh
-  right: THREE.Mesh
-  angle: number
-  radius: number
-  speed: number
-  height: number
-}
 
 const ROCKS: Shore[] = [
   { x: 16, z: 8, radius: 1.7 },
@@ -47,28 +35,13 @@ function rngFrom(seed: number) {
 }
 
 export class Dressing {
-  /** Sky, sun, clouds, rocks, and far scenery. */
+  /** Rocks, the buoy, and far scenery. The sky and the weather live in the atmosphere. */
   readonly root = new THREE.Group()
   readonly colliders: Collider[]
   readonly shores: Shore[]
-  private readonly sky: THREE.Mesh
-  private readonly sun: THREE.Group
-  private readonly sunMesh: THREE.Mesh
-  private readonly sunBase = new THREE.Vector3()
   private readonly buoy: THREE.Group
-  private readonly clouds: { mesh: THREE.Group; speed: number }[] = []
-  private readonly birds: Bird[] = []
 
   constructor() {
-    this.sky = this.makeSky()
-    const sun = this.makeSun()
-    this.sun = sun.group
-    this.sunMesh = sun.mesh
-    this.sunBase.copy(this.sun.position)
-    this.root.add(this.sky)
-    this.root.add(this.sun)
-    this.makeClouds()
-    this.makeBirds()
     this.buoy = this.makeBuoy()
     this.buoy.position.set(12, 0, 6)
     this.root.add(this.buoy)
@@ -86,118 +59,6 @@ export class Dressing {
       this.root.add(this.makeFarIsland(island, index + 11))
       this.shores.push(island)
     })
-  }
-
-  private makeSky() {
-    const radius = 520
-    const geometry = new THREE.SphereGeometry(radius, 28, 18)
-    const colors = new Float32Array(geometry.attributes.position.count * 3)
-    const position = geometry.attributes.position
-    const top = new THREE.Color('#2f7ed4')
-    const mid = new THREE.Color('#79c0ea')
-    const fogCol = new THREE.Color(FOG.color)
-    const color = new THREE.Color()
-
-    for (let i = 0; i < position.count; i += 1) {
-      const y = position.getY(i) / radius
-      if (y > 0.1) color.copy(mid).lerp(top, Math.min((y - 0.1) / 0.4, 1))
-      else if (y > 0.0) color.copy(mid)
-      else color.copy(fogCol).lerp(mid, Math.min((y + 0.06) / 0.06, 1))
-      colors[i * 3] = color.r
-      colors[i * 3 + 1] = color.g
-      colors[i * 3 + 2] = color.b
-    }
-
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-    const material = new THREE.MeshBasicMaterial({
-      vertexColors: true,
-      side: THREE.BackSide,
-      fog: false,
-      depthWrite: false,
-    })
-    material.dithering = true
-    const sky = new THREE.Mesh(geometry, material)
-    sky.frustumCulled = false
-    sky.renderOrder = -1
-    sky.userData.noCurve = true
-    return sky
-  }
-
-  private makeSun() {
-    const group = new THREE.Group()
-    const sun = new THREE.Mesh(
-      new THREE.SphereGeometry(18, 18, 16),
-      new THREE.MeshBasicMaterial({ color: '#fff4d2', fog: false, depthWrite: false }),
-    )
-    const glow = new THREE.Mesh(
-      new THREE.SphereGeometry(34, 16, 14),
-      new THREE.MeshBasicMaterial({
-        color: '#ffc98a',
-        transparent: true,
-        opacity: 0.28,
-        depthWrite: false,
-        fog: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    )
-    group.add(sun, glow)
-    group.position.set(170, 190, 80).normalize().multiplyScalar(430)
-    group.userData.noCurve = true
-    return { group, mesh: sun }
-  }
-
-  private makeClouds() {
-    const seeds = [
-      [-70, 34, -20],
-      [40, 30, -80],
-      [90, 38, 30],
-      [-30, 28, 70],
-      [10, 42, 10],
-      [-110, 36, 40],
-      [130, 32, -40],
-    ]
-    seeds.forEach(([x, y, z], index) => {
-      const rng = rngFrom(index + 40)
-      const cloud = new THREE.Group()
-      const puffCount = 4 + Math.floor(rng() * 3)
-      for (let i = 0; i < puffCount; i += 1) {
-        const puff = new THREE.Mesh(
-          new THREE.SphereGeometry(2.2 + rng() * 2.4, 7, 6),
-          lit('#f7fbff', { roughness: 1, flat: true }),
-        )
-        puff.position.set((rng() - 0.5) * 8, (rng() - 0.4) * 1.4, (rng() - 0.5) * 4)
-        puff.scale.y = 0.62
-        cloud.add(puff)
-      }
-      cloud.position.set(x, y, z)
-      cloud.userData.noCurve = true
-      this.root.add(cloud)
-      this.clouds.push({ mesh: cloud, speed: 1.1 + rng() * 1.4 })
-    })
-  }
-
-  private makeBirds() {
-    const wing = new THREE.BoxGeometry(0.55, 0.05, 0.18)
-    const material = new THREE.MeshBasicMaterial({ color: '#243038' })
-    for (let i = 0; i < 5; i += 1) {
-      const group = new THREE.Group()
-      const left = new THREE.Mesh(wing, material)
-      const right = new THREE.Mesh(wing, material)
-      left.position.x = -0.28
-      right.position.x = 0.28
-      group.add(left, right)
-      group.userData.noCurve = true
-      this.root.add(group)
-      this.birds.push({
-        group,
-        left,
-        right,
-        angle: (i / 5) * Math.PI * 2,
-        radius: 24 + i * 9,
-        speed: 0.18 + i * 0.03,
-        height: 13 + (i % 3) * 2.5,
-      })
-    }
   }
 
   private makeBuoy() {
@@ -290,59 +151,9 @@ export class Dressing {
     return geometry
   }
 
-  setHour(hour: Hour) {
-    const dusk = hour === 'dusk'
-    this.paintSky(dusk ? '#31457f' : '#2f7ed4', dusk ? '#f2a56e' : '#79c0ea', dusk ? '#f3c4a2' : FOG.color)
-    const aim = dusk ? new THREE.Vector3(250, 42, 80) : new THREE.Vector3(170, 190, 80)
-    this.sunBase.copy(aim.normalize().multiplyScalar(430))
-    const material = this.sunMesh.material as THREE.MeshBasicMaterial
-    material.color.set(dusk ? '#ffb067' : '#fff4d2')
-  }
-
-  private paintSky(topHex: string, midHex: string, fogHex: string) {
-    const radius = 520
-    const position = this.sky.geometry.attributes.position
-    const colors = this.sky.geometry.attributes.color as THREE.BufferAttribute
-    const top = new THREE.Color(topHex)
-    const mid = new THREE.Color(midHex)
-    const fogCol = new THREE.Color(fogHex)
-    const color = new THREE.Color()
-    for (let i = 0; i < position.count; i += 1) {
-      const y = position.getY(i) / radius
-      if (y > 0.1) color.copy(mid).lerp(top, Math.min((y - 0.1) / 0.4, 1))
-      else if (y > 0.0) color.copy(mid)
-      else color.copy(fogCol).lerp(mid, Math.min((y + 0.06) / 0.06, 1))
-      colors.setXYZ(i, color.r, color.g, color.b)
-    }
-    colors.needsUpdate = true
-  }
-
-  follow(x: number, z: number) {
-    this.sky.position.set(x, 0, z)
-    this.sun.position.set(this.sunBase.x + x, this.sunBase.y, this.sunBase.z + z)
-  }
-
-  update(dt: number, time: number, shipX = 0, shipZ = 0) {
+  update(time: number) {
     this.buoy.position.y = waveHeight(this.buoy.position.x, this.buoy.position.z, time) + 0.2
     this.buoy.rotation.z = Math.sin(time * 0.8) * 0.08
     this.buoy.rotation.x = Math.cos(time * 0.7) * 0.05
-
-    for (const cloud of this.clouds) {
-      cloud.mesh.position.x += cloud.speed * dt
-      if (cloud.mesh.position.x > 190) cloud.mesh.position.x = -190
-    }
-
-    for (const bird of this.birds) {
-      bird.angle += dt * bird.speed
-      bird.group.position.set(
-        shipX + Math.cos(bird.angle) * bird.radius,
-        bird.height + Math.sin(time * 1.6 + bird.angle) * 0.35,
-        shipZ + Math.sin(bird.angle) * bird.radius * 0.72,
-      )
-      bird.group.rotation.y = -bird.angle
-      const flap = Math.sin(time * 7 + bird.angle) * 0.45
-      bird.left.rotation.z = 0.35 + flap
-      bird.right.rotation.z = -0.35 - flap
-    }
   }
 }

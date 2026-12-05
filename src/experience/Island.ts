@@ -60,6 +60,10 @@ export class Island {
   private readonly centerDir: THREE.Vector3
   private readonly rng: () => number
   private signMaterial!: THREE.MeshStandardMaterial
+  /** Glass of the lantern by the sign. It glows at night. */
+  private lanternMaterial!: THREE.MeshStandardMaterial
+  /** World position of the lantern glass, for the glow drawn around it. */
+  readonly lantern = new THREE.Vector3()
   private readonly ring: THREE.Mesh
   private readonly coast: Coast
   private readonly marker: THREE.Mesh
@@ -108,6 +112,7 @@ export class Island {
   refreshSign() {
     const previous = this.signMaterial.map
     this.signMaterial.map = makeSignTexture(this.data.title, this.data.accent)
+    this.signMaterial.emissiveMap = this.signMaterial.map
     this.signMaterial.needsUpdate = true
     previous?.dispose()
   }
@@ -229,8 +234,12 @@ export class Island {
 
     const board = this.mesh(new THREE.BoxGeometry(2.7, 1.25, 0.12), mats.wood)
     board.position.y = 1.85
+    const signTexture = makeSignTexture(this.data.title, this.data.accent)
     this.signMaterial = new THREE.MeshStandardMaterial({
-      map: makeSignTexture(this.data.title, this.data.accent),
+      map: signTexture,
+      emissiveMap: signTexture,
+      emissive: new THREE.Color(1, 0.86, 0.66),
+      emissiveIntensity: 0,
       roughness: 0.85,
     })
     const face = new THREE.Mesh(new THREE.PlaneGeometry(2.45, 1.02), this.signMaterial)
@@ -240,7 +249,31 @@ export class Island {
     const postR = postL.clone()
     postR.position.x = 1.05
     sign.add(board, face, postL, postR)
+
+    // A lantern on a hooked pole beside the sign. It is dark by day and lights the board at night.
+    const pole = this.mesh(new THREE.CylinderGeometry(0.05, 0.065, 2.75, 5), mats.woodDark)
+    pole.position.set(1.7, 1.37, 0)
+    const arm = this.mesh(new THREE.BoxGeometry(0.46, 0.06, 0.06), mats.woodDark)
+    arm.position.set(1.5, 2.7, 0)
+    this.lanternMaterial = lit('#f6dc9c', { emissive: '#ffb04a', emissiveIntensity: 0, roughness: 0.3, flat: false })
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, 0.24), this.lanternMaterial)
+    glass.position.set(1.32, 2.43, 0)
+    const cap = this.mesh(new THREE.ConeGeometry(0.2, 0.14, 4), mats.woodDark)
+    cap.position.set(1.32, 2.65, 0)
+    cap.rotation.y = Math.PI / 4
+    sign.add(pole, arm, glass, cap)
     this.group.add(sign)
+    sign.updateMatrix()
+    this.lantern.copy(glass.position).applyMatrix4(sign.matrix).add(this.group.position)
+  }
+
+  /**
+   * Lights the lantern and lets the sign catch its glow, so the title stays readable after dark.
+   * @param level - 0 by day, 1 at full night.
+   */
+  setNight(level: number) {
+    this.lanternMaterial.emissiveIntensity = level * 2.4
+    this.signMaterial.emissiveIntensity = level * 0.42
   }
 
   private buildPalms() {

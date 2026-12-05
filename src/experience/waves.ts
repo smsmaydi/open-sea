@@ -1,3 +1,4 @@
+import { env } from './env'
 import { motionScale } from './settings'
 
 // Keep these coefficients identical to the GLSL in Ocean.ts.
@@ -7,7 +8,12 @@ export function waveHeight(x: number, z: number, time: number) {
   h += Math.sin(z * 0.11 + time * 1.05) * 0.24
   h += Math.sin((x + z) * 0.05 + time * 0.55) * 0.2
   h += Math.sin(x * 0.37 - z * 0.29 + time * 1.7) * 0.055
-  return h * motionScale()
+  return h * motionScale() * env.swell.value
+}
+
+/** Value for every shader's `uAmp`: reduced motion times the weather swell. */
+export function swellAmp() {
+  return motionScale() * env.swell.value
 }
 
 export const WAVE_GLSL = /* glsl */ `

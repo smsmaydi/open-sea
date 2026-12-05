@@ -1,8 +1,9 @@
 import * as THREE from 'three'
 import { Water } from 'three/addons/objects/Water.js'
 import { curveUniforms } from './curve'
-import { motionScale, readQuality } from './settings'
-import { WAVE_GLSL } from './waves'
+import { CLOUD_SHADOW_GLSL, cloudShadowUniforms, env } from './env'
+import { readQuality } from './settings'
+import { WAVE_GLSL, swellAmp } from './waves'
 
 const SHORE_SLOTS = 24
 
@@ -60,12 +61,15 @@ export class Ocean {
 
     const material = this.mesh.material
     material.uniforms.size.value = 3.5
-    material.uniforms.uAmp = { value: motionScale() }
+    material.uniforms.uAmp = { value: swellAmp() }
     material.uniforms.uFoam = { value: new THREE.Color('#d5ece8') }
     material.uniforms.uShores = { value: this.shores }
     material.uniforms.uCurveOrigin = curveUniforms.uCurveOrigin
     material.uniforms.uCurve = curveUniforms.uCurve
     material.uniforms.uSky = { value: new THREE.Color('#9cc8e4') }
+    material.uniforms.uRain = env.rain
+    material.uniforms.uTint = env.tint
+    Object.assign(material.uniforms, cloudShadowUniforms())
     this.mirrored = quality.reflectEvery > 0
     this.patchShader(material)
   }
@@ -122,7 +126,28 @@ export class Ocean {
       `uniform vec3 waterColor;
       uniform vec3 uSky;
       uniform vec3 uFoam;
-      uniform vec3 uShores[${SHORE_SLOTS}];`,
+      uniform vec3 uShores[${SHORE_SLOTS}];
+      uniform float uRain;
+      uniform vec3 uTint;
+      ${CLOUD_SHADOW_GLSL}
+      float rainHash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 19.19);
+        return fract(p.x * p.y);
+      }
+      // Expanding rings where drops land. Each cell holds one drop on its own clock.
+      float rainRings(vec2 p, float t) {
+        vec2 cell = floor(p);
+        vec2 local = fract(p) - 0.5;
+        float seed = rainHash(cell);
+        // Only some cells hold a drop at any moment, so the rings never line up in a grid.
+        if (seed > 0.45) return 0.0;
+        float phase = fract(t * 1.1 + seed * 11.0);
+        vec2 jitter = vec2(rainHash(cell + 3.1), rainHash(cell + 7.7)) - 0.5;
+        float d = length(local - jitter * 0.6);
+        float r = phase * 0.34;
+        return smoothstep(0.03, 0.0, abs(d - r)) * (1.0 - phase) * (1.0 - phase);
+      }`,
     )
     if (!this.mirrored) {
       material.fragmentShader = material.fragmentShader.replace(
@@ -150,7 +175,13 @@ export class Ocean {
         }
       }
       shore = clamp(shore, 0.0, 1.0);
-      vec3 outgoingLight = mix(albedo, uFoam, shore * 0.1);`,
+      vec3 outgoingLight = mix(albedo, uFoam, shore * 0.1);
+      outgoingLight *= cloudLight(worldPosition.xz);
+      if (uRain > 0.01) {
+        float near = 1.0 - smoothstep(10.0, 34.0, length(worldPosition.xyz - cameraPosition));
+        float rings = rainRings(worldPosition.xz * 3.2, time) + rainRings(worldPosition.xz * 3.2 + 0.5, time + 0.37);
+        outgoingLight += uTint * rings * uRain * near * 0.1;
+      }`,
     )
   }
 
@@ -166,24 +197,24 @@ export class Ocean {
   }
 
   /**
-   * Recolors the water body for day or dusk.
-   * Day uses the example's dark green. Dusk stays in that family, only a little lighter.
+   * Recolors the water for the time of day and the weather.
    * @param color - Water body color.
+   * @param sky - Flat reflection color used when the mirror pass is off.
    */
-  setMood(color: string, sky = '#9cc8e4') {
-    ;(this.mesh.material.uniforms.waterColor.value as THREE.Color).set(color)
-    ;(this.mesh.material.uniforms.uSky.value as THREE.Color).set(sky)
+  setMood(color: THREE.Color, sky: THREE.Color) {
+    ;(this.mesh.material.uniforms.waterColor.value as THREE.Color).copy(color)
+    ;(this.mesh.material.uniforms.uSky.value as THREE.Color).copy(sky)
   }
 
   /**
    * Points the water's sun glint at the scene light.
    * @param direction - World direction toward the sun. It is normalized here.
-   * @param color - Sun tint, warmer in the evening.
+   * @param color - Sun or moon tint, already scaled for clouds.
    */
-  setSun(direction: THREE.Vector3, color: string) {
+  setSun(direction: THREE.Vector3, color: THREE.Color) {
     const sunDirection = this.mesh.material.uniforms.sunDirection.value as THREE.Vector3
     sunDirection.copy(direction).normalize()
-    ;(this.mesh.material.uniforms.sunColor.value as THREE.Color).set(color)
+    ;(this.mesh.material.uniforms.sunColor.value as THREE.Color).copy(color)
   }
 
   /**
@@ -191,6 +222,16 @@ export class Ocean {
    * @param time - Seconds since the page loaded.
    */
   update(time: number) {
-    this.mesh.material.uniforms.time.value = time
+    const uniforms = this.mesh.material.uniforms
+    uniforms.time.value = time
+    uniforms.uAmp.value = swellAmp()
+  }
+
+  /**
+   * Night and storms dim the shore foam too.
+   * @param color - Foam color already multiplied by the light.
+   */
+  setFoam(color: THREE.Color) {
+    ;(this.mesh.material.uniforms.uFoam.value as THREE.Color).copy(color)
   }
 }

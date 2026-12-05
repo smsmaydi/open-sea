@@ -1,4 +1,4 @@
-import { Howl } from 'howler'
+import { Howl, Howler } from 'howler'
 
 /**
  * Mix at the 100% slider. Effects sit under the shanty; the slider scales these.
@@ -13,7 +13,19 @@ const MIX = {
   treeHit: 0.18,
   treeFall: 0.15,
   seagull: 0.07,
+  /** Everything drawn live with Web Audio: rain, thunder, the foghorn, the crew's voices. */
+  synth: 0.9,
 }
+
+/** Vowel formants, Hz. The crew babble steps through these so it sounds like speech without words. */
+const VOWELS: [number, number][] = [
+  [730, 1090],
+  [530, 1840],
+  [400, 2000],
+  [570, 840],
+  [440, 1020],
+  [660, 1700],
+]
 
 /**
  * Loads one file from `public/sfx`.
@@ -99,6 +111,10 @@ export class SeaAudio {
   private sfxLevel = 1
   private music: Howl | null = null
   private skips = 0
+  private synthOut: GainNode | null = null
+  private noise: AudioBuffer | null = null
+  private rainGain: GainNode | null = null
+  private voiceBusy = 0
   /** How many times each clip has started. Useful while tuning the cannons. */
   readonly plays = { cannon: 0, splash: 0, impact: 0, explosion: 0, seagull: 0 }
 
@@ -213,6 +229,238 @@ export class SeaAudio {
     this.treeHit.volume(MIX.treeHit * gain)
     this.treeFall.volume(MIX.treeFall * gain)
     this.seagull.volume(MIX.seagull * gain)
+    if (this.synthOut) this.synthOut.gain.value = MIX.synth * gain
+  }
+
+  /**
+   * The Web Audio bus for sounds made in code. It sits on Howler's master gain, so the global mute still works.
+   * @returns The context and the bus, or null before the first gesture.
+   */
+  private synth() {
+    const ctx = Howler.ctx
+    if (!ctx || !this.started || this.sfxMuted || ctx.state !== 'running') return null
+    if (!this.synthOut) {
+      this.synthOut = ctx.createGain()
+      this.synthOut.gain.value = MIX.synth * this.sfxLevel
+      this.synthOut.connect(Howler.masterGain ?? ctx.destination)
+      const length = ctx.sampleRate * 2
+      this.noise = ctx.createBuffer(1, length, ctx.sampleRate)
+      const data = this.noise.getChannelData(0)
+      for (let i = 0; i < length; i += 1) data[i] = Math.random() * 2 - 1
+    }
+    return { ctx, out: this.synthOut, noise: this.noise as AudioBuffer }
+  }
+
+  /**
+   * Steady rain on the sea and the deck. Fades with the shower.
+   * @param level - 0 dry to 1 downpour.
+   */
+  setRain(level: number) {
+    const bus = this.synth()
+    if (!bus) return
+    if (!this.rainGain) {
+      if (level < 0.01) return
+      const source = bus.ctx.createBufferSource()
+      source.buffer = bus.noise
+      source.loop = true
+      const high = bus.ctx.createBiquadFilter()
+      high.type = 'highpass'
+      high.frequency.value = 700
+      const low = bus.ctx.createBiquadFilter()
+      low.type = 'lowpass'
+      low.frequency.value = 5200
+      this.rainGain = bus.ctx.createGain()
+      this.rainGain.gain.value = 0
+      source.connect(high).connect(low).connect(this.rainGain).connect(bus.out)
+      source.start()
+    }
+    this.rainGain.gain.setTargetAtTime(level * 0.05, bus.ctx.currentTime, 0.4)
+  }
+
+  /**
+   * Thunder after a lightning strike: a crack, then a long low roll.
+   * @param distance - Metres to the strike. Further is later and softer.
+   */
+  playThunder(distance: number) {
+    const bus = this.synth()
+    if (!bus) return
+    const { ctx, out, noise } = bus
+    const at = ctx.currentTime + 0.35 + distance / 180
+    const loud = Math.min(1, 150 / distance)
+    const source = ctx.createBufferSource()
+    source.buffer = noise
+    source.loop = true
+    source.playbackRate.value = 0.5
+    const low = ctx.createBiquadFilter()
+    low.type = 'lowpass'
+    low.frequency.setValueAtTime(900, at)
+    low.frequency.exponentialRampToValueAtTime(120, at + 1.2)
+    const gain = ctx.createGain()
+    gain.gain.setValueAtTime(0, at)
+    gain.gain.linearRampToValueAtTime(0.5 * loud, at + 0.05)
+    gain.gain.exponentialRampToValueAtTime(0.18 * loud, at + 0.6)
+    // A second rumble partway through, as the sound comes back off the clouds.
+    gain.gain.linearRampToValueAtTime(0.26 * loud, at + 1.3)
+    gain.gain.exponentialRampToValueAtTime(0.001, at + 4.2)
+    source.connect(low).connect(gain).connect(out)
+    source.start(at, Math.random())
+    source.stop(at + 4.4)
+  }
+
+  /** A distant foghorn: two low notes together, swelling and fading. */
+  playFoghorn() {
+    const bus = this.synth()
+    if (!bus) return
+    const { ctx, out } = bus
+    const at = ctx.currentTime + 0.05
+    const gain = ctx.createGain()
+    gain.gain.setValueAtTime(0, at)
+    gain.gain.linearRampToValueAtTime(0.07, at + 0.5)
+    gain.gain.setValueAtTime(0.07, at + 1.9)
+    gain.gain.exponentialRampToValueAtTime(0.0008, at + 3)
+    const low = ctx.createBiquadFilter()
+    low.type = 'lowpass'
+    low.frequency.value = 420
+    low.connect(gain).connect(out)
+    for (const freq of [98, 147]) {
+      const osc = ctx.createOscillator()
+      osc.type = 'sawtooth'
+      osc.frequency.value = freq
+      osc.connect(low)
+      osc.start(at)
+      osc.stop(at + 3.1)
+    }
+  }
+
+  /** A whale clearing its blowhole: a breathy whoosh. @param volume - 0..1 by distance. */
+  playSpout(volume: number) {
+    const bus = this.synth()
+    if (!bus) return
+    const { ctx, out, noise } = bus
+    const at = ctx.currentTime
+    const source = ctx.createBufferSource()
+    source.buffer = noise
+    const band = ctx.createBiquadFilter()
+    band.type = 'bandpass'
+    band.frequency.setValueAtTime(1400, at)
+    band.frequency.exponentialRampToValueAtTime(500, at + 1.1)
+    band.Q.value = 0.7
+    const gain = ctx.createGain()
+    gain.gain.setValueAtTime(0, at)
+    gain.gain.linearRampToValueAtTime(0.09 * volume, at + 0.12)
+    gain.gain.exponentialRampToValueAtTime(0.001, at + 1.3)
+    source.connect(band).connect(gain).connect(out)
+    source.start(at, Math.random())
+    source.stop(at + 1.4)
+  }
+
+  /** The kraken: a deep groan that slides down, far off. @param volume - 0..1. */
+  playGroan(volume: number) {
+    const bus = this.synth()
+    if (!bus) return
+    const { ctx, out } = bus
+    const at = ctx.currentTime
+    const osc = ctx.createOscillator()
+    osc.type = 'sawtooth'
+    osc.frequency.setValueAtTime(64, at)
+    osc.frequency.exponentialRampToValueAtTime(38, at + 2.4)
+    const wobble = ctx.createOscillator()
+    wobble.frequency.value = 7
+    const depth = ctx.createGain()
+    depth.gain.value = 4
+    wobble.connect(depth).connect(osc.frequency)
+    const low = ctx.createBiquadFilter()
+    low.type = 'lowpass'
+    low.frequency.value = 260
+    const gain = ctx.createGain()
+    gain.gain.setValueAtTime(0, at)
+    gain.gain.linearRampToValueAtTime(0.13 * volume, at + 0.4)
+    gain.gain.exponentialRampToValueAtTime(0.001, at + 2.6)
+    osc.connect(low).connect(gain).connect(out)
+    osc.start(at)
+    wobble.start(at)
+    osc.stop(at + 2.7)
+    wobble.stop(at + 2.7)
+  }
+
+  /**
+   * A crew member shouting. There are no recordings, so a gruff voice babbles one syllable per short word.
+   * @param text - The line on screen. Only its length and rhythm are used.
+   */
+  playVoice(text: string) {
+    const bus = this.synth()
+    if (!bus || performance.now() < this.voiceBusy) return
+    const { ctx, out } = bus
+    const words = text.split(/\s+/).filter(Boolean)
+    const syllables = Math.min(9, Math.max(2, Math.round(text.replace(/[^a-zA-ZäöüÄÖÜß]/g, '').length / 2.6)))
+    const base = 118 + Math.random() * 40
+    let at = ctx.currentTime + 0.02
+    const osc = ctx.createOscillator()
+    osc.type = 'sawtooth'
+    const f1 = ctx.createBiquadFilter()
+    f1.type = 'bandpass'
+    f1.Q.value = 6
+    const f2 = ctx.createBiquadFilter()
+    f2.type = 'bandpass'
+    f2.Q.value = 8
+    const g1 = ctx.createGain()
+    const g2 = ctx.createGain()
+    g2.gain.value = 0.5
+    const gain = ctx.createGain()
+    gain.gain.value = 0
+    osc.connect(f1).connect(g1).connect(gain)
+    osc.connect(f2).connect(g2).connect(gain)
+    gain.connect(out)
+    const start = at
+    for (let i = 0; i < syllables; i += 1) {
+      const span = 0.075 + Math.random() * 0.06
+      const [a, b] = VOWELS[Math.floor(Math.random() * VOWELS.length)]
+      const pitch = base * (1 + (i === 0 ? 0.25 : 0) - i * 0.018 + (Math.random() - 0.5) * 0.12)
+      osc.frequency.setValueAtTime(pitch, at)
+      f1.frequency.setValueAtTime(a, at)
+      f2.frequency.setValueAtTime(b, at)
+      gain.gain.setValueAtTime(0.0001, at)
+      gain.gain.linearRampToValueAtTime(0.32, at + 0.018)
+      gain.gain.linearRampToValueAtTime(0.0001, at + span)
+      at += span + (words.length > 1 && i % 2 === 1 ? 0.05 : 0.012)
+    }
+    osc.start(start)
+    osc.stop(at + 0.05)
+    this.voiceBusy = performance.now() + (at - start) * 1000
+  }
+
+  /**
+   * A gun far away: the same cannon clip, softer, lower, and panned.
+   * @param distance - Metres to the gun.
+   * @param pan - -1 left to 1 right.
+   */
+  playDistantCannon(distance: number, pan: number) {
+    if (this.sfxMuted) return
+    const id = this.cannon.play()
+    const loud = Math.min(1, 24 / Math.max(distance, 1))
+    this.cannon.volume(MIX.cannon * this.sfxLevel * (0.25 + loud * 0.5), id)
+    this.cannon.rate(0.78 + Math.random() * 0.08, id)
+    this.cannon.stereo(Math.max(-1, Math.min(1, pan)) * 0.8, id)
+  }
+
+  /**
+   * A softer splash for animals and far shots.
+   * @param volume - 0..1.
+   */
+  playSoftSplash(volume: number) {
+    if (this.sfxMuted) return
+    const howl = this.splashes[Math.floor(Math.random() * this.splashes.length)]
+    const id = howl.play()
+    howl.volume(MIX.splash * this.sfxLevel * volume, id)
+    howl.rate(0.85 + Math.random() * 0.25, id)
+  }
+
+  /** One gull cry, close by, for a gull landing on the rail. */
+  playGull() {
+    if (this.sfxMuted) return
+    const id = this.seagull.play()
+    this.seagull.volume(0.06 * this.sfxLevel, id)
+    this.seagull.rate(1.05 + Math.random() * 0.1, id)
   }
 
   /**

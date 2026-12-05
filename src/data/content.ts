@@ -55,6 +55,21 @@ export type IslandContent = {
 /** One line of the controls card: the keys or gesture, then what it does. */
 export type ControlLine = [keys: string[], text: string]
 
+/** Moments the crew calls out. */
+export type CrewLine =
+  | 'fire'
+  | 'land'
+  | 'dolphins'
+  | 'whale'
+  | 'kraken'
+  | 'sail'
+  | 'warning'
+  | 'squall'
+  | 'rainbow'
+  | 'fog'
+  | 'lanterns'
+  | 'gull'
+
 export type UiCopy = {
   locale: Locale
   documentTitle: string
@@ -85,10 +100,14 @@ export type UiCopy = {
   languageLabel: string
   day: string
   dusk: string
+  night: string
+  dawn: string
+  /** What the crew shouts. One line is picked at random each time. */
+  crew: Record<CrewLine, string[]>
   timeLabel: string
 }
 
-export type Hour = 'day' | 'dusk'
+export type Hour = 'day' | 'dusk' | 'night' | 'dawn'
 
 type Phrase = { en: string; de: string }
 
@@ -527,6 +546,22 @@ const uiPack: Record<Locale, Omit<UiCopy, 'locale'>> = {
     languageLabel: 'Language',
     day: 'Day',
     dusk: 'Dusk',
+    night: 'Night',
+    dawn: 'Dawn',
+    crew: {
+      fire: ['Fire!', 'Give them a broadside!', 'Fire at will!'],
+      land: ['Land ho!'],
+      dolphins: ['Dolphins off the bow!'],
+      whale: ['Thar she blows!'],
+      kraken: ['Kraken! Keep your distance!', 'Tentacles on the horizon!'],
+      sail: ['Sail ho!'],
+      warning: ['Warning shots! Hold your course!'],
+      squall: ['Squall coming in! Reef the sails!'],
+      rainbow: ['Look, a rainbow!'],
+      fog: ['Fog bank! Slow and steady.'],
+      lanterns: ['Light the lanterns!'],
+      gull: ['We have a stowaway gull.'],
+    },
     timeLabel: 'Time of day',
   },
   de: {
@@ -570,6 +605,22 @@ const uiPack: Record<Locale, Omit<UiCopy, 'locale'>> = {
     languageLabel: 'Sprache',
     day: 'Tag',
     dusk: 'Abend',
+    night: 'Nacht',
+    dawn: 'Morgen',
+    crew: {
+      fire: ['Feuer!', 'Breitseite!', 'Feuer frei!'],
+      land: ['Land in Sicht!'],
+      dolphins: ['Delfine am Bug!'],
+      whale: ['Da bläst er!'],
+      kraken: ['Ein Krake! Abstand halten!', 'Tentakel am Horizont!'],
+      sail: ['Segel in Sicht!'],
+      warning: ['Warnschüsse! Kurs halten!'],
+      squall: ['Eine Bö zieht auf! Segel reffen!'],
+      rainbow: ['Seht, ein Regenbogen!'],
+      fog: ['Nebelbank! Langsam voraus.'],
+      lanterns: ['Laternen anzünden!'],
+      gull: ['Eine Möwe fährt als blinder Passagier mit.'],
+    },
     timeLabel: 'Tageszeit',
   },
 }
@@ -649,7 +700,7 @@ const HOUR_KEY = 'open-sea-hour'
 export function readHour(): Hour {
   try {
     const stored = localStorage.getItem(HOUR_KEY)
-    if (stored === 'day' || stored === 'dusk') return stored
+    if (stored === 'day' || stored === 'dusk' || stored === 'night' || stored === 'dawn') return stored
   } catch {
     // Storage can be blocked. Fall through to daytime.
   }

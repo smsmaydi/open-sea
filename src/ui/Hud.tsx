@@ -38,6 +38,13 @@ export type HudHandle = {
   setAim: (x: number, y: number, state: AimState) => void
   /** @param port - 0..1. @param starboard - 0..1. Drawn as the two halves of the reload rings. */
   setReload: (port: number, starboard: number) => void
+  /**
+   * A crew shout in a speech bubble above the ship.
+   * @param text - The line, or null to hide the bubble.
+   * @param x - Left offset of the masthead in canvas pixels.
+   * @param y - Top offset of the masthead in canvas pixels.
+   */
+  callout: (text: string | null, x: number, y: number) => void
 }
 
 /**
@@ -140,6 +147,9 @@ export const Hud = forwardRef<HudHandle, HudProps>(function Hud(props, ref) {
   const toastRef = useRef<HTMLDivElement>(null)
   const radarRef = useRef<HTMLCanvasElement>(null)
   const aimRef = useRef<HTMLDivElement>(null)
+  const calloutRef = useRef<HTMLDivElement>(null)
+  const calloutAnchor = useRef<HTMLDivElement>(null)
+  const calloutText = useRef<string | null>(null)
   const toastTimer = useRef(0)
   const [logbook, setLogbook] = useState(false)
 
@@ -172,6 +182,22 @@ export const Hud = forwardRef<HudHandle, HudProps>(function Hud(props, ref) {
       if (!root) return
       root.style.setProperty('--port', String(port))
       root.style.setProperty('--star', String(starboard))
+    },
+    callout(text, x, y) {
+      const bubble = calloutRef.current
+      if (!bubble) return
+      if (text !== calloutText.current) {
+        calloutText.current = text
+        if (text) {
+          bubble.textContent = text
+          // Restart the pop-in each time a new line is spoken.
+          bubble.classList.remove('is-on')
+          void bubble.offsetWidth
+          bubble.classList.add('is-on')
+        } else bubble.classList.remove('is-on')
+      }
+      const anchor = calloutAnchor.current
+      if (text && anchor) anchor.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`
     },
   }))
 
@@ -236,8 +262,8 @@ export const Hud = forwardRef<HudHandle, HudProps>(function Hud(props, ref) {
           </svg>
           <span>{copy.logbook}</span>
         </button>
-        <button type="button" className="chip hour" aria-pressed={hour === 'dusk'} aria-label={copy.timeLabel} onClick={props.onHour}>
-          {hour === 'dusk' ? copy.dusk : copy.day}
+        <button type="button" className="chip hour" data-hour={hour} aria-label={`${copy.timeLabel}: ${copy[hour]}`} onClick={props.onHour}>
+          {copy[hour]}
         </button>
         <div className="langs" role="group" aria-label={copy.languageLabel}>
           {(['en', 'de'] as const).map((locale) => (
@@ -266,6 +292,9 @@ export const Hud = forwardRef<HudHandle, HudProps>(function Hud(props, ref) {
         </div>
       ) : null}
       <div ref={toastRef} className="toast" role="status" />
+      <div ref={calloutAnchor} className="callout-anchor" aria-hidden="true">
+        <div ref={calloutRef} className="callout" />
+      </div>
       <canvas ref={radarRef} className="radar" width={148} height={148} aria-hidden="true" />
       <aside className={focused ? 'panel is-open' : 'panel'} aria-hidden={focused ? 'false' : 'true'} aria-label={focused?.title}>
         {focused ? <IslandPanel island={focused} copy={copy} onExit={props.onExit} /> : null}

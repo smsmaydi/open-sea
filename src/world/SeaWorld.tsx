@@ -11,11 +11,18 @@ import {
 } from '@react-three/rapier'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import type { Hour, IslandContent, UiCopy } from '../data/content'
+import type { CrewLine, Hour, IslandContent, UiCopy } from '../data/content'
 import { islands } from '../data/content'
 import type { SeaAudio } from '../audio/sounds'
+import { Atmosphere } from '../experience/Atmosphere'
 import { applyCurve, bendScene, curveDrop, curveUniforms } from '../experience/curve'
+import { Debris, FishSchool } from '../experience/Debris'
 import { Dressing } from '../experience/Dressing'
+import { env } from '../experience/env'
+import { Dolphins, Gulls, Whale, type OpenWater } from '../experience/Fauna'
+import { Kraken } from '../experience/Kraken'
+import { Particles } from '../experience/Particles'
+import { Rival } from '../experience/Rival'
 import { Input } from '../experience/Input'
 import { Island, type WorldProp } from '../experience/Island'
 import { Ocean } from '../experience/Ocean'
@@ -41,12 +48,14 @@ export type SeaHandle = {
   leave: () => void
   /** @param id - Island to jump to and open. */
   travel: (id: string) => void
+  /** Runs the clock on to the next part of the day. @returns The hour it is heading to. */
+  advanceHour: () => Hour
 }
 
 type SeaWorldProps = {
   /** English or German copy. Changing locale refreshes the wooden signs. */
   copy: UiCopy
-  /** 'day' or a warm 'dusk'. Dusk stays bright enough to read the sea. */
+  /** Hour the sky starts at. After that the clock runs by itself and reports through `onHour`. */
   hour: Hour
   /** Id of the island being read, or null while the ship is sailing. */
   focusedId: string | null
@@ -64,6 +73,15 @@ type SeaWorldProps = {
   onReload: (port: number, starboard: number) => void
   /** @param island - Island close enough to enter, or null. */
   onNear: (island: IslandContent | null) => void
+  /** @param hour - The part of the day the clock has just reached. */
+  onHour: (hour: Hour) => void
+  /**
+   * A crew shout above the ship.
+   * @param text - The line, or null when the bubble should go.
+   * @param x - Masthead left offset in canvas pixels.
+   * @param y - Masthead top offset in canvas pixels.
+   */
+  onCallout: (text: string | null, x: number, y: number) => void
   /** Howler clips for the cannon, the splash, the impact, and the tree break. */
   audio: SeaAudio
   /** Keyboard and touch sail input. */
@@ -170,7 +188,8 @@ function createAimPreview() {
  * Props are detached here so each one can get its own Rapier body.
  * @returns The objects the scene mounts. `colliders` are the arcade hull colliders, not Rapier.
  */
-function createWorld() {
+function createWorld(hour: Hour) {
+  const quality = readQuality()
   const ship = new Ship()
   const dressing = new Dressing()
   const ocean = new Ocean()
@@ -199,8 +218,41 @@ function createWorld() {
     z: island.data.position[1],
     accent: island.data.accent,
   }))
-  return { ship, dressing, ocean, worldIslands, props, colliders, marks, aim: createAimPreview() }
+  const shores = [
+    ...worldIslands.map((island) => ({ x: island.data.position[0], z: island.data.position[1], radius: island.data.radius })),
+    ...dressing.shores,
+  ]
+  /** True when a point is open sea, at least `margin` metres from every island and rock. */
+  const open: OpenWater = (x, z, margin) => shores.every((shore) => Math.hypot(x - shore.x, z - shore.z) > shore.radius + margin)
+  return {
+    ship,
+    dressing,
+    ocean,
+    worldIslands,
+    props,
+    colliders,
+    marks,
+    aim: createAimPreview(),
+    open,
+    atmosphere: new Atmosphere(quality, hour),
+    spray: new Particles(quality.phone ? 420 : 800),
+    glows: new Particles(24, true),
+    gulls: new Gulls(quality.phone ? 5 : 6),
+    dolphins: new Dolphins(),
+    whale: new Whale(),
+    kraken: new Kraken(),
+    rival: new Rival(),
+    debris: new Debris(quality.phone ? 60 : 110, (x, z) => groundAt(worldIslands, x, z)),
+    fish: new FishSchool(24),
+  }
 }
+
+/** Seconds until each sight first shows up. After that each one picks its own gap. */
+const FIRST_SIGHTS = { dolphins: 28, rival: 55, whale: 85, kraken: 135 }
+
+/** Ship lantern above the stern rail, in hull space. */
+const STERN_LANTERN = new THREE.Vector3(0, 2.35, -3.55)
+const LANTERN_GLOW = new THREE.Color('#ffb860')
 
 /** Height of the grass on every island. */
 const GRASS = 0.96
@@ -241,7 +293,8 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
   const camera = useThree((state) => state.camera) as THREE.PerspectiveCamera
   const scene = useThree((state) => state.scene)
   const gl = useThree((state) => state.gl)
-  const world = useMemo(createWorld, [])
+  // The start hour only matters once. Later changes come from the atmosphere itself.
+  const world = useMemo(() => createWorld(hour), [])
   const quality = useMemo(readQuality, [])
   const propsRef = useRef(props)
   propsRef.current = props
@@ -254,6 +307,27 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
   const hits = useRef(new Map<number, PendingHit>())
   const shards = useRef<Shard[]>([])
   const sun = useRef<THREE.DirectionalLight>(null)
+  const hemi = useRef<THREE.HemisphereLight>(null)
+  const ambient = useRef<THREE.AmbientLight>(null)
+  const lantern = useRef<THREE.PointLight>(null)
+  const fog = useMemo(() => new THREE.Fog(FOG.color, FOG.near, FOG.far), [])
+  const background = useMemo(() => new THREE.Color(FOG.color), [])
+  const sights = useRef({ ...FIRST_SIGHTS })
+  const now = useRef(0)
+  const crew = useRef({ text: null as string | null, until: 0, quiet: 0, last: {} as Partial<Record<CrewLine, number>>, landId: '' })
+  const envScratch = useMemo(
+    () => ({
+      forward: new THREE.Vector3(),
+      size: new THREE.Vector2(),
+      point: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      page: '',
+      pageAt: 0,
+      /** Viewport height over 2·tan(fov/2): turns metres into point-sprite pixels. */
+      pixel: 600,
+    }),
+    [],
+  )
   const snapped = useRef(false)
   /** `mouse` is false for touch and pen, so a tap does not lean the camera or draw the crosshair. */
   const pointer = useRef({ x: 0, y: 0, inside: false, mouse: false })
@@ -311,6 +385,26 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
   }, [])
 
   /**
+   * Puts a crew line in the speech bubble, unless someone spoke a moment ago or this line was heard recently.
+   * @param line - Which moment.
+   * @param cooldown - Seconds before the same line may be shouted again.
+   */
+  const say = useCallback((line: CrewLine, cooldown = 45) => {
+    const c = crew.current
+    const time = now.current
+    const current = propsRef.current
+    if (focusedRef.current || !current.playing || time < c.quiet) return
+    if (time - (c.last[line] ?? -1e9) < cooldown) return
+    const options = current.copy.crew[line]
+    const text = options[Math.floor(Math.random() * options.length)]
+    c.text = text
+    c.until = time + 2.9
+    c.quiet = time + 4.5
+    c.last[line] = time
+    current.audio.playVoice(text)
+  }, [])
+
+  /**
    * Sound, a short camera kick, and a buzz on phones that support it.
    * @param single - True for one aimed ball. It gets one shot sound and a lighter kick.
    */
@@ -320,8 +414,10 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
       else propsRef.current.audio.playVolley()
       kick.current = single ? 0.55 : 1
       if (quality.touch) navigator.vibrate?.(single ? 12 : 18)
+      world.gulls.scare()
+      if (!single) say('fire', 14)
     },
-    [quality.touch],
+    [quality.touch, say, world],
   )
 
   /**
@@ -395,28 +491,29 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
     [world],
   )
 
-  useImperativeHandle(ref, () => ({ quickFire, stickFire, enter, leave, travel }), [quickFire, stickFire, enter, leave, travel])
+  const advanceHour = useCallback(() => world.atmosphere.advanceHour(), [world])
+
+  useImperativeHandle(ref, () => ({ quickFire, stickFire, enter, leave, travel, advanceHour }), [
+    quickFire,
+    stickFire,
+    enter,
+    leave,
+    travel,
+    advanceHour,
+  ])
 
   useEffect(() => {
     bendScene(scene)
     gl.domElement.id = 'scene'
     if (import.meta.env.DEV) {
       ;(window as unknown as { __sea?: typeof world }).__sea = world
+      ;(window as unknown as { __camera?: THREE.Camera }).__camera = camera
     }
-  }, [scene, gl, world])
+  }, [scene, gl, world, camera])
 
   useEffect(() => {
     for (const island of world.worldIslands) island.refreshSign()
   }, [props.copy.locale, world])
-
-  useEffect(() => {
-    const dusk = hour === 'dusk'
-    gl.toneMappingExposure = dusk ? 1.04 : 1.08
-    gl.setClearColor(dusk ? '#f3c4a2' : FOG.color)
-    world.ocean.setMood(dusk ? '#1a4564' : '#0e4a6e', dusk ? '#e9b495' : '#9cc8e4')
-    world.dressing.setHour(hour)
-    document.body.style.background = dusk ? '#e7c3a4' : '#d4e5f2'
-  }, [hour, gl, world])
 
   /** Layout reads are kept out of the frame loop. The rect is refreshed only when the canvas changes size. */
   useEffect(() => {
@@ -556,6 +653,7 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
   useFrame((state, rawDt) => {
     const dt = Math.min(rawDt, 0.05)
     const time = state.clock.elapsedTime
+    now.current = time
     const current = propsRef.current
     const { ship, dressing, ocean, worldIslands, colliders } = world
 
@@ -586,8 +684,19 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
         if (hit.kind === 'sea') {
           current.audio.playSplash()
           ship.splash(hit.x, hit.z, time)
-        } else if (hit.kind === 'tree') current.audio.playExplosion()
-        else current.audio.playImpact()
+          const water = waveHeight(hit.x, hit.z, time)
+          world.spray.emit(hit.x, water + 0.05, hit.z, { count: 18, speed: 1.6, lift: 6, spread: 0.4, size: 0.4, grow: 0.7, life: 1.1 })
+          if (Math.random() < 0.75) world.fish.scatter(hit.x, hit.z)
+        } else if (hit.kind === 'tree') {
+          current.audio.playExplosion()
+          world.debris.burst('tree', hit.x, hit.y, hit.z, hit.vx, hit.vz, world.spray)
+        } else if (hit.kind === 'rock') {
+          current.audio.playImpact()
+          world.debris.burst('rock', hit.x, hit.y, hit.z, hit.vx, hit.vz, world.spray)
+        } else {
+          current.audio.playImpact()
+          world.spray.emit(hit.x, hit.y + 0.1, hit.z, { count: 10, speed: 1.4, lift: 1.6, size: 0.45, grow: 1.4, life: 1, gravity: 1.5, drag: 2, color: '#9c8566', alpha: 0.55 })
+        }
       }
       const gone = new Set([...batch.map(([id]) => id), ...(expired ?? [])])
       for (const id of gone) shotBorn.current.delete(id)
@@ -623,19 +732,17 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
     }
 
     ocean.update(time)
-    dressing.update(dt, time, ship.position.x, ship.position.z)
-    const low = current.hour === 'dusk'
-    if (sun.current) {
-      sun.current.position.set(ship.position.x + (low ? 58 : 26), low ? 20 : 54, ship.position.z + (low ? 16 : 18))
-      sun.current.target.position.set(ship.position.x, 0, ship.position.z)
-      sun.current.target.updateMatrixWorld()
-      ocean.setSun(sun.current.position, low ? '#ffb067' : '#fff1d4')
-    }
+    dressing.update(time)
 
     updateCamera(dt, time, !snapped.current)
     snapped.current = true
-    dressing.follow(camera.position.x, camera.position.z)
+    updateEnvironment(dt, time)
+    updateLife(dt, time, focused !== null || !current.playing)
     current.onNear(focused ? null : (nearest?.data ?? null))
+    const landId = nearest?.data.id ?? ''
+    if (landId && landId !== crew.current.landId && !focused) say('land', 25)
+    crew.current.landId = landId
+    updateCallout(time)
 
     const tick = clock.current
     if (time - tick.radar > 1 / 15) {
@@ -652,6 +759,190 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
 
     updateAim(time, focused !== null || !current.playing)
   })
+
+  /**
+   * Copies the sky, the weather, and the hour onto the lights, the fog, the sea, and the lanterns.
+   * @param dt - Seconds since the last frame.
+   * @param time - Seconds since load.
+   */
+  function updateEnvironment(dt: number, time: number) {
+    const { atmosphere, ship, ocean } = world
+    const scratch = envScratch
+    camera.getWorldDirection(scratch.forward)
+    atmosphere.update(dt, time, camera.position, scratch.forward, ship.position.x, ship.position.z)
+    const s = atmosphere.state
+    fog.color.copy(s.fogColor)
+    fog.near = s.fogNear
+    fog.far = s.fogFar
+    background.copy(s.fogColor)
+    if (hemi.current) {
+      hemi.current.color.copy(s.hemiSky)
+      hemi.current.groundColor.copy(s.hemiGround)
+      hemi.current.intensity = s.hemi
+    }
+    if (ambient.current) {
+      ambient.current.color.copy(s.ambientColor)
+      ambient.current.intensity = s.ambient
+    }
+    if (sun.current) {
+      // Never let the light skim the water: below about 9 m the shadows stretch across the whole map.
+      const lift = Math.max(s.lightDir.y, 0.16)
+      sun.current.position.set(ship.position.x + s.lightDir.x * 62, lift * 62, ship.position.z + s.lightDir.z * 62)
+      sun.current.target.position.set(ship.position.x, 0, ship.position.z)
+      sun.current.target.updateMatrixWorld()
+      sun.current.color.copy(s.lightColor)
+      sun.current.intensity = s.light
+    }
+    ocean.setSun(s.lightDir, s.glint)
+    ocean.setMood(s.water, s.waterSky)
+    ocean.setFoam(s.foam)
+    gl.toneMappingExposure = s.exposure
+    if (time - scratch.pageAt > 0.5) {
+      scratch.pageAt = time
+      const page = `#${s.page.getHexString()}`
+      if (page !== scratch.page) {
+        scratch.page = page
+        document.body.style.background = page
+      }
+    }
+
+    // Lanterns: each island's by its sign, and one over the stern.
+    const glows = world.glows
+    for (const island of world.worldIslands) {
+      island.setNight(s.night)
+      if (s.night > 0.02) glows.glow(island.lantern.x, island.lantern.y, island.lantern.z, 2.6, LANTERN_GLOW, s.night * 0.85)
+    }
+    ship.body.updateWorldMatrix(true, false)
+    scratch.point.copy(STERN_LANTERN).applyMatrix4(ship.body.matrixWorld)
+    if (s.night > 0.02) glows.glow(scratch.point.x, scratch.point.y, scratch.point.z, 3, LANTERN_GLOW, s.night * 0.9)
+    if (lantern.current) {
+      lantern.current.position.copy(scratch.point)
+      lantern.current.intensity = s.night * 7
+    }
+    gl.getDrawingBufferSize(scratch.size)
+    scratch.pixel = scratch.size.y / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2))
+    glows.setPixel(scratch.pixel)
+    glows.flush()
+
+    const audio = propsRef.current.audio
+    audio.setRain(env.rain.value)
+    const events = atmosphere.drain()
+    if (!events) return
+    for (const event of events) {
+      if (event.kind === 'hour') propsRef.current.onHour(event.hour)
+      else if (event.kind === 'nightfall') say('lanterns')
+      else if (event.kind === 'squall') say('squall')
+      else if (event.kind === 'rainbow') say('rainbow')
+      else if (event.kind === 'lightning') audio.playThunder(event.distance)
+      else if (event.kind === 'fog') {
+        say('fog', 30)
+        audio.playFoghorn()
+      }
+    }
+  }
+
+  /**
+   * Gulls, dolphins, the whale, the kraken, the rival ship, debris, and leaping fish.
+   * Big sights take turns, so the visitor sees one at a time.
+   * @param dt - Seconds since the last frame.
+   * @param time - Seconds since load.
+   * @param paused - True while an island is open or the intro is up. Nothing new shows up then.
+   */
+  function updateLife(dt: number, time: number, paused: boolean) {
+    const { ship, gulls, dolphins, whale, kraken, rival, spray, debris, fish, open, atmosphere } = world
+    const audio = propsRef.current.audio
+    const scratch = envScratch
+    const away = (x: number, z: number) => Math.hypot(x - ship.position.x, z - ship.position.z)
+
+    if (!paused) {
+      const due = sights.current
+      due.dolphins -= dt
+      due.whale -= dt
+      due.kraken -= dt
+      due.rival -= dt
+      const big = whale.busy || kraken.busy || rival.busy
+      if (due.dolphins <= 0) {
+        if (!kraken.busy && Math.abs(ship.speed) > 3 && dolphins.spawn(ship, open)) {
+          due.dolphins = 70 + Math.random() * 45
+          say('dolphins', 60)
+        } else due.dolphins = 6
+      }
+      if (due.rival <= 0) due.rival = !big && rival.spawn(ship, open) ? 170 + Math.random() * 80 : 12
+      if (due.whale <= 0) due.whale = !big && whale.spawn(ship, open) ? 110 + Math.random() * 60 : 10
+      if (due.kraken <= 0) {
+        const calm = atmosphere.state.storm < 0.3 && atmosphere.state.fogBank < 0.1
+        due.kraken = !big && calm && kraken.spawn(camera.position, scratch.forward, open) ? 220 + Math.random() * 90 : 14
+      }
+    }
+
+    gulls.update(dt, time, ship)
+    if (gulls.landed) {
+      gulls.landed = false
+      audio.playGull()
+      say('gull', 120)
+    }
+    dolphins.update(dt, time, ship, spray, open)
+    const blow = whale.update(dt, time, spray)
+    if (blow) audio.playSpout(Math.min(1, 30 / Math.max(away(whale.group.position.x, whale.group.position.z), 1)))
+    if (whale.blew) {
+      whale.blew = false
+      say('whale', 60)
+    }
+    const thrash = kraken.update(dt, time, camera.position, spray)
+    if (kraken.rose) {
+      kraken.rose = false
+      audio.playGroan(0.9)
+      say('kraken', 60)
+    }
+    if (thrash >= 1) {
+      kraken.slammed = false
+      audio.playSoftSplash(0.45)
+      audio.playGroan(0.5)
+    }
+    rival.update(dt, time, ship, spray, spray, (x, z) => {
+      ship.splash(x, z, time)
+      audio.playSoftSplash(0.55)
+    })
+    if (rival.sighted) {
+      rival.sighted = false
+      say('sail', 60)
+    }
+    if (rival.firing) {
+      rival.firing = false
+      window.setTimeout(() => say('warning', 60), 900)
+    }
+    if (rival.shots.length) {
+      scratch.right.set(1, 0, 0).applyQuaternion(camera.quaternion)
+      for (const distance of rival.shots) {
+        const toRival = scratch.point.set(rival.position.x - camera.position.x, 0, rival.position.z - camera.position.z).normalize()
+        audio.playDistantCannon(distance, toRival.dot(scratch.right))
+      }
+    }
+    debris.update(dt, time)
+    fish.update(dt, time, spray)
+    spray.update(dt, scratch.pixel)
+  }
+
+  /**
+   * Keeps the crew bubble over the masthead and takes it down when the line is done.
+   * @param time - Seconds since load.
+   */
+  function updateCallout(time: number) {
+    const c = crew.current
+    const current = propsRef.current
+    if (!c.text) return
+    if (time > c.until || focusedRef.current) {
+      c.text = null
+      current.onCallout(null, 0, 0)
+      return
+    }
+    const ship = world.ship
+    const point = envScratch.point.set(ship.position.x, ship.body.position.y + 5.9, ship.position.z)
+    point.y -= curveDrop(point.x, point.z, camera.position.x, camera.position.z)
+    point.project(camera)
+    const box = rect.current
+    current.onCallout(c.text, ((point.x + 1) / 2) * box.width, ((1 - point.y) / 2) * box.height)
+  }
 
   /**
    * Places the landing ring, the flight arc, and the HTML crosshair.
@@ -834,21 +1125,17 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
     curveUniforms.uCurveOrigin.value.set(cam.camPos.x, cam.camPos.z)
   }
 
-  const dusk = hour === 'dusk'
   return (
     <>
-      <color attach="background" args={[dusk ? '#f3c4a2' : FOG.color]} />
-      <fog attach="fog" args={[dusk ? '#f3c4a2' : FOG.color, dusk ? 46 : FOG.near, dusk ? 168 : FOG.far]} />
-      <hemisphereLight
-        color={dusk ? '#ffd2b0' : '#d5e7ff'}
-        groundColor={dusk ? '#8a6248' : '#8d6d49'}
-        intensity={dusk ? 0.86 : 0.78}
-      />
-      <ambientLight color={dusk ? '#ffe0c4' : '#fff6ea'} intensity={dusk ? 0.62 : 0.32} />
+      <primitive attach="background" object={background} />
+      <primitive attach="fog" object={fog} />
+      <hemisphereLight ref={hemi} color="#d5e7ff" groundColor="#8d6d49" intensity={0.78} />
+      <ambientLight ref={ambient} color="#fff6ea" intensity={0.32} />
+      {quality.phone ? null : <pointLight ref={lantern} color="#ffb04a" intensity={0} distance={16} decay={1.4} />}
       <directionalLight
         ref={sun}
-        color={dusk ? '#ffc08a' : '#fff1d4'}
-        intensity={dusk ? 2.15 : 2.55}
+        color="#fff1d4"
+        intensity={2.55}
         castShadow
         shadow-mapSize-width={quality.shadowMap}
         shadow-mapSize-height={quality.shadowMap}
@@ -861,6 +1148,18 @@ export const SeaWorld = forwardRef<SeaHandle, SeaWorldProps>(function SeaWorld(p
         shadow-camera-near={1}
         shadow-camera-far={140}
       />
+      <primitive object={world.atmosphere.group} />
+      <primitive object={world.gulls.group} />
+      <primitive object={world.dolphins.group} />
+      <primitive object={world.whale.group} />
+      <primitive object={world.kraken.group} />
+      <primitive object={world.kraken.water} />
+      <primitive object={world.rival.group} />
+      <primitive object={world.rival.wake.group} />
+      <primitive object={world.debris.mesh} />
+      <primitive object={world.fish.mesh} />
+      <primitive object={world.spray.points} />
+      <primitive object={world.glows.points} />
       <primitive object={world.aim.group} />
       <Physics gravity={[0, -11, 0]} colliders={false}>
         <primitive object={world.ocean.mesh} />

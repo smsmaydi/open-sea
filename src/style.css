@@ -381,6 +381,79 @@ kbd {
   transform: translateX(-50%);
 }
 
+/* ---------- Crew callouts ---------- */
+
+.callout-anchor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.callout {
+  position: absolute;
+  left: 0;
+  bottom: 14px;
+  width: max-content;
+  max-width: min(260px, 70vw);
+  padding: 8px 13px;
+  border-radius: 14px;
+  background: #fbf3df;
+  color: #2b1d10;
+  border: 2px solid #3b2a1a;
+  box-shadow: 0 6px 18px rgba(6, 18, 28, 0.28);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  opacity: 0;
+  transform: translateX(-50%) translateY(6px) scale(0.85);
+  transform-origin: 50% 100%;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.callout::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  width: 14px;
+  height: 14px;
+  background: #fbf3df;
+  border-right: 2px solid #3b2a1a;
+  border-bottom: 2px solid #3b2a1a;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.callout.is-on {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition: opacity 0.18s ease, transform 0.28s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.hud.is-focused .callout,
+.hud.is-intro .callout {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .callout {
+    font-size: 13px;
+    padding: 6px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .callout,
+  .callout.is-on {
+    transition: opacity 0.2s ease;
+  }
+}
+
 .radar {
   position: absolute;
   right: var(--safe-right);
